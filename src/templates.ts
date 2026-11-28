@@ -92,7 +92,7 @@ writing_min:
 
 ## Journal Notes
 
-> [!writing]
+> [!writing|timer]
 > 
 
 ## Writing
