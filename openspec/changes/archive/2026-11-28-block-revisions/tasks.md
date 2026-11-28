@@ -37,14 +37,14 @@
 ## 6. Checks
 
 - [x] 6.1 Run `npm run check` and verify it passes with zero lint errors.
-- [ ] 6.2 Run `npm run deploy:test` and check by hand on desktop and a phone:
+- [x] 6.2 Run `npm run deploy:test` and check by hand on desktop and a phone:
   - a new story draft: Revision 1, New revision, typing with edits shown and hidden (the eye icon and its label flip), Revision 2's changes against Revision 1, and the fold "1 revision kept";
   - showing a kept revision: locked, the Restore, Rename and Delete icons, each one's notice or modal, and undo after each in Live Preview;
   - reading view: the selector, Show edits and the icons act on the note;
   - the story panel's Revisions list and its "New revision" button;
   - an exercise: the timer stops and logs on the first New revision and re-arms for Reflection;
   - a note with an older `first-draft` comment reads as revision 1 and is rewritten only on the first action.
-- [ ] 6.3 Check the word log after typing, a New revision, a Restore and its undo: only the typing is logged.
+- [x] 6.3 Check the word log after typing, a New revision, a Restore and its undo: only the typing is logged.
 
 ## Workflow follow-up
 
