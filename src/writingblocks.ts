@@ -1,26 +1,28 @@
 /**
- * Writing blocks (spec: openspec/specs/writing-blocks; ADR 0006).
+ * Writing blocks (spec: openspec/specs/writing-blocks; ADR 0009).
  *
- * A writing block is a `> [!writing]` callout holding the writing as it is now. Once reviewed, the first draft
- * and the block's mode sit in an Obsidian comment one blank line below it:
+ * A writing block is a `> [!writing]` callout holding the writing as it is now: its current revision. A revision
+ * block keeps its earlier revisions in the same note, one blank line below it: a shows line saying what the block
+ * shows, then each kept revision in an Obsidian comment of its own, oldest first:
  *
- *     > [!writing] Opening
- *     > I have come back before.
+ *     > [!writing|revision] Opening
+ *     > I have come back, and the door is open.
  *
- *     %% writing-block first-draft review
+ *     %% writing-block shows current changes %%
+ *     %% writing-block revision 1 2026-11-12
  *     I have been here before.
+ *     %%
+ *     %% writing-block revision 2 2026-11-20 Tighter ending
+ *     I have come back before.
  *     %%
  *
  * A block's type and options are the words of the callout's metadata (spec writing-blocks, "Block types and options"):
- * `> [!writing]` is a free-write block (no modes, no first draft), `> [!writing|revision]` a revision block (Draft,
- * Review, Edited), and `timer` makes either one timed. A plain block with a kept first draft is a revision block.
+ * `> [!writing]` is a free-write block (no revisions), `> [!writing|revision]` a revision block, and `timer` makes
+ * either one timed. A plain block with kept revisions below it is a revision block.
  *
  * Everything here is pure: it reads and builds text by line. The editor, reading view and commands apply the results.
  */
 import { presentableDiff } from "@codemirror/merge";
-
-export type BlockMode = "writing" | "review" | "edited";
-export const BLOCK_MODES: readonly BlockMode[] = ["writing", "review", "edited"];
 
 /** A block's type: free-write (the default) or revision. */
 export type BlockTypeId = "freewrite" | "revision";
@@ -34,13 +36,18 @@ export interface BlockKind {
 export const FREEWRITE: BlockKind = { type: "freewrite", timer: false };
 export const REVISION: BlockKind = { type: "revision", timer: false };
 
-export interface FirstDraft {
-  /** Line of `%% writing-block first-draft <mode>`. */
-  start: number;
-  /** Line of the closing `%%`. */
-  end: number;
-  mode: BlockMode;
+/** A revision kept below its block, in a comment of its own. */
+export interface KeptRevision {
+  /** As written on its opening line. Numbers are never renumbered, so they can repeat after a sync conflict. */
+  number: number;
+  /** `YYYY-MM-DD`, or "" (an older first draft). */
+  date: string;
+  name: string;
   text: string;
+  /** Line of `%% writing-block revision …`. */
+  start: number;
+  /** Line of its closing `%%`. */
+  end: number;
 }
 
 export interface WritingBlock {
@@ -51,20 +58,30 @@ export interface WritingBlock {
   title: string;
   /** The writing, one entry per line, without the `> ` prefix. */
   lines: string[];
-  /** The writing as it is now: `lines` joined with newlines. */
+  /** The writing as it is now (the current revision): `lines` joined with newlines. */
   text: string;
-  /** The kept first draft, or null if the block has never been reviewed (or its comment can't be read). */
-  firstDraft: FirstDraft | null;
-  /** `firstDraft.mode`, or "writing" for a block that was never reviewed (and always for a free-write block). */
-  mode: BlockMode;
-  /** From the header's metadata: `revision`, or free-write; a plain block with a kept first draft is revision. */
+  /** From the header's metadata: `revision`, or free-write; a plain block with kept revisions is revision. */
   type: BlockTypeId;
   /** `timer` in the header's metadata. */
   timer: boolean;
+  /** Kept revisions, oldest first. Always empty for a free-write block. */
+  revisions: KeptRevision[];
+  /** What the block shows: the current revision, or a kept one (an index into `revisions`). */
+  shows: number | "current";
+  /** Whether edits are shown (Show edits): `changes` on the shows line. */
+  changes: boolean;
+  /** The current revision's number: one more than the highest kept (1 with nothing kept). */
+  current: number;
+  /** The lines below the block that hold the shows line and kept revisions, or null when there are none. */
+  run: { start: number; end: number } | null;
+  /** The run is an older `%% writing-block first-draft <mode>` comment, read as revision 1. */
+  legacy: boolean;
 }
 
 const HEADER = /^>\s*\[!writing(?:\|([^\]]*))?\][+-]?(?:\s+(.*?))?\s*$/i;
-const COMMENT_OPEN = /^%%\s*writing-block\s+first-draft\s+(writing|review|edited)\s*$/;
+const LEGACY_OPEN = /^%%\s*writing-block\s+first-draft\s+(writing|review|edited)\s*$/;
+const SHOWS = /^%%\s*writing-block\s+shows\s+(current|\d+)(\s+changes)?\s*%%\s*$/;
+const REVISION_OPEN = /^%%\s*writing-block\s+revision\s+(\d+)(?:\s+(\d{4}-\d{2}-\d{2}))?(?:\s+(.*?))?\s*$/;
 const FENCE = /^\s*(```|~~~)/;
 
 const clean = (line: string) => line.replace(/\r$/, "");
@@ -90,26 +107,74 @@ export function isHeader(line: string): boolean {
   return HEADER.test(clean(line));
 }
 
-function readFirstDraft(lines: string[], blockEnd: number): FirstDraft | null {
-  const blank = lines[blockEnd + 1];
-  const open = lines[blockEnd + 2];
-  if (blank === undefined || open === undefined || clean(blank).trim() !== "") return null;
-  const m = clean(open).match(COMMENT_OPEN);
-  if (!m) return null;
-  for (let i = blockEnd + 3; i < lines.length; i++) {
+/**
+ * The line closing a comment that opens on line `open`: Obsidian ends the comment at the first `%%`. Null if that
+ * line isn't a bare `%%` (damaged by hand) or there's none: then nothing past it is read.
+ */
+function commentClose(lines: string[], open: number): number | null {
+  for (let i = open + 1; i < lines.length; i++) {
     const line = clean(lines[i] ?? "");
     if (!line.includes("%%")) continue;
-    // Obsidian ends the comment at the first %%. If that line isn't a bare %%, the comment was damaged by hand:
-    // treat the block as never reviewed rather than read on into whatever comes next.
-    if (line.trim() !== "%%") return null;
-    return {
-      start: blockEnd + 2,
-      end: i,
-      mode: m[1] as BlockMode,
-      text: lines.slice(blockEnd + 3, i).map(clean).join("\n"),
-    };
+    return line.trim() === "%%" ? i : null;
   }
   return null;
+}
+
+interface Run {
+  revisions: KeptRevision[];
+  shows: number | "current";
+  changes: boolean;
+  run: { start: number; end: number };
+  legacy: boolean;
+}
+
+/** The shows line and kept revisions one blank line below a block that ends on line `blockEnd`, or null. */
+function readRun(lines: string[], blockEnd: number): Run | null {
+  const blank = lines[blockEnd + 1];
+  const first = blockEnd + 2;
+  if (blank === undefined || lines[first] === undefined || clean(blank).trim() !== "") return null;
+  const legacy = clean(lines[first] ?? "").match(LEGACY_OPEN);
+  if (legacy) {
+    const end = commentClose(lines, first);
+    if (end === null) return null;
+    const text = lines.slice(first + 1, end).map(clean).join("\n");
+    const mode = legacy[1];
+    return {
+      revisions: [{ number: 1, date: "", name: "", text, start: first, end }],
+      shows: mode === "writing" ? 0 : "current",
+      changes: mode === "review",
+      run: { start: first, end },
+      legacy: true,
+    };
+  }
+  let i = first;
+  let showsWord: string | null = null;
+  let changes = false;
+  const shows = clean(lines[i] ?? "").match(SHOWS);
+  if (shows) {
+    showsWord = shows[1] ?? null;
+    changes = !!shows[2];
+    i++;
+  }
+  const revisions: KeptRevision[] = [];
+  for (;;) {
+    const m = clean(lines[i] ?? "").match(REVISION_OPEN);
+    if (!m) break;
+    const end = commentClose(lines, i);
+    if (end === null) break;
+    revisions.push({
+      number: Number(m[1]),
+      date: m[2] ?? "",
+      name: m[3]?.trim() ?? "",
+      text: lines.slice(i + 1, end).map(clean).join("\n"),
+      start: i,
+      end,
+    });
+    i = end + 1;
+  }
+  if (!shows && !revisions.length) return null;
+  const at = showsWord === null || showsWord === "current" ? -1 : revisions.findIndex((r) => r.number === Number(showsWord));
+  return { revisions, shows: at < 0 ? "current" : at, changes, run: { start: first, end: i - 1 }, legacy: false };
 }
 
 /** Every writing block in a note, in order. Headers inside fenced code or frontmatter are not blocks. */
@@ -141,29 +206,82 @@ export function findBlocks(text: string): WritingBlock[] {
     }
     const body = lines.slice(i + 1, end + 1).map(unquote);
     const words = (m[1] ?? "").toLowerCase().split(/\s+/);
-    const kept = readFirstDraft(lines, end);
-    // A header that names no type is free-write, unless it was reviewed before block types existed.
-    const type: BlockTypeId = words.includes("revision") || kept ? "revision" : "freewrite";
-    const firstDraft = type === "revision" ? kept : null;
+    const found = readRun(lines, end);
+    // A header that names no type is free-write, unless it has revisions kept from before block types existed.
+    const type: BlockTypeId = words.includes("revision") || !!found?.revisions.length ? "revision" : "freewrite";
+    const run = type === "revision" ? found : null;
+    const revisions = run?.revisions ?? [];
     blocks.push({
       start: i,
       end,
       title: m[2]?.trim() ?? "",
       lines: body,
       text: body.join("\n"),
-      firstDraft,
-      mode: firstDraft?.mode ?? "writing",
       type,
       timer: words.includes("timer"),
+      revisions,
+      shows: run?.shows ?? "current",
+      changes: run?.changes ?? false,
+      current: revisions.reduce((n, r) => Math.max(n, r.number), 0) + 1,
+      run: run?.run ?? null,
+      legacy: run?.legacy ?? false,
     });
-    i = firstDraft ? firstDraft.end : end;
+    i = run ? run.run.end : end;
   }
   return blocks;
 }
 
-/** The block a line belongs to, counting its first-draft comment as part of it. */
+/** The kept revision a block shows, or null when it shows the current one. */
+export function shownRevision(block: WritingBlock): KeptRevision | null {
+  return block.shows === "current" ? null : (block.revisions[block.shows] ?? null);
+}
+
+/** Whether a block shows a kept revision, so it's read-only. */
+export function showsKept(block: WritingBlock): boolean {
+  return shownRevision(block) !== null;
+}
+
+/** The text of the revision a block shows. */
+export function shownText(block: WritingBlock): string {
+  return shownRevision(block)?.text ?? block.text;
+}
+
+/** The number of the revision a block shows. */
+export function shownNumber(block: WritingBlock): number {
+  return shownRevision(block)?.number ?? block.current;
+}
+
+/**
+ * The revision before the one a block shows, which Show edits compares with: the newest kept one for the current
+ * revision, the highest numbered below it for a kept one. Null when there's none.
+ */
+export function previousRevision(block: WritingBlock): KeptRevision | null {
+  const shown = shownRevision(block);
+  if (!shown) return block.revisions[block.revisions.length - 1] ?? null;
+  let best: KeptRevision | null = null;
+  for (const r of block.revisions) if (r !== shown && r.number < shown.number && (!best || r.number >= best.number)) best = r;
+  return best;
+}
+
+/** The text Show edits compares the shown revision with, or null when there's no revision before it. */
+export function previousText(block: WritingBlock): string | null {
+  return previousRevision(block)?.text ?? null;
+}
+
+/** Everything a block shows and keeps, as one string: two blocks with the same signature draw the same. */
+export function blockSignature(block: WritingBlock): string {
+  const kept = block.revisions.map((r) => `${r.number}\u0002${r.date}\u0002${r.name}\u0002${r.text}`).join("\u0003");
+  return [block.type, block.text, String(block.shows), String(block.changes), kept].join("\u0001");
+}
+
+/** The last line a block takes up in the note: its kept revisions' last line, or its own. */
+export function blockLastLine(block: WritingBlock): number {
+  return block.run?.end ?? block.end;
+}
+
+/** The block a line belongs to, counting its kept revisions as part of it. */
 export function blockAtLine(blocks: WritingBlock[], line: number): WritingBlock | null {
-  return blocks.find((b) => line >= b.start && line <= (b.firstDraft?.end ?? b.end)) ?? null;
+  return blocks.find((b) => line >= b.start && line <= blockLastLine(b)) ?? null;
 }
 
 /** A block's header line: `> [!writing]`, with the type and `timer` in its metadata when there are any. */
@@ -208,26 +326,26 @@ export function convertTabbed(lines: string[], kind: BlockKind = FREEWRITE): str
   return blockLines(lines.map((l) => clean(l).replace(/^\t+/, "")), "", kind);
 }
 
-/** The note with every block as plain paragraphs: the callout's lines unquoted, the first-draft comment removed. */
+/** The note with every block as plain paragraphs: the callout's lines unquoted, its kept revisions removed. */
 export function unwrapBlocks(text: string): string {
   const blocks = findBlocks(text);
   if (!blocks.length) return text;
   const lines = text.split("\n");
   for (const b of [...blocks].reverse()) {
-    const to = b.firstDraft ? b.firstDraft.end : b.end;
+    const to = blockLastLine(b);
     lines.splice(b.start, to - b.start + 1, ...b.lines);
   }
   return lines.join("\n");
 }
 
 /**
- * A note's text with `writing` in a writing block: the first empty block that was never reviewed (as a template's
+ * A note's text with `writing` in a writing block: the first empty block with nothing kept (as a template's
  * is), or else a new block at the end. Empty writing leaves the text as it is.
  */
 export function putInBlock(text: string, writing: string, kind: BlockKind = FREEWRITE): string {
   if (!writing.trim()) return text;
   const wrapped = wrapLines(writing.split("\n"), kind);
-  const empty = findBlocks(text).find((b) => !b.firstDraft && b.text.trim() === "");
+  const empty = findBlocks(text).find((b) => !b.run && b.text.trim() === "");
   if (!empty) return text.replace(/\s*$/, "\n\n") + wrapped.join("\n") + "\n";
   const lines = text.split("\n");
   lines.splice(empty.start + 1, empty.end - empty.start, ...wrapped.slice(1));
@@ -335,7 +453,7 @@ export function shiftEnterAt(text: string, pos: number): KeyEdit | null {
 
 /**
  * Backspace at the start of a paragraph: join it to the one before. On the block's only line, if it's empty and
- * the block was never reviewed, remove the block. Otherwise at the first paragraph's start, do nothing: the header
+ * nothing is kept below it, remove the block. Otherwise at the first paragraph's start, do nothing: the header
  * is not something to delete into. Anywhere else, null.
  */
 export function backspaceAt(text: string, pos: number): KeyEdit | null {
@@ -346,7 +464,7 @@ export function backspaceAt(text: string, pos: number): KeyEdit | null {
   if (pos > line.from + p) return null;
   if (line.index === block.start + 1) {
     const onlyLine = block.end === block.start + 1;
-    if (onlyLine && line.text.slice(p).trim() === "" && !block.firstDraft) {
+    if (onlyLine && line.text.slice(p).trim() === "" && !block.run) {
       // An empty line stays where the block was, so the next keys never land on the line above (often a heading).
       const header = lineInfo(text, starts, block.start);
       return { changes: [{ from: header.from, to: line.to, insert: "" }], cursor: header.from };
@@ -371,15 +489,15 @@ export function deleteAt(text: string, pos: number): KeyEdit | null {
 }
 
 /**
- * Down arrow on a block's last line when nothing follows it in the note (nor its first draft): add a blank line and
+ * Down arrow on a block's last line when nothing follows it in the note (nor its kept revisions): add a blank line and
  * a line to write on below, so the writer can always leave the block. Null when there's a line below to move to.
  */
 export function leaveAtEnd(text: string, pos: number): KeyEdit | null {
   const at = bodyLineAt(text, pos);
   if (!at || at.line.index !== at.block.end) return null;
-  const last = lineInfo(text, at.starts, at.block.firstDraft?.end ?? at.block.end);
+  const last = lineInfo(text, at.starts, blockLastLine(at.block));
   if (last.to !== text.length) return null;
-  const insert = at.block.firstDraft ? "\n" : "\n\n";
+  const insert = at.block.run ? "\n" : "\n\n";
   return { changes: [{ from: text.length, to: text.length, insert }], cursor: text.length + insert.length };
 }
 
@@ -394,25 +512,29 @@ export function inBlockWriting(text: string, pos: number): boolean {
 }
 
 /**
- * Whether the writer is writing in a block at this offset: in its writing and free to edit it (not a reviewed block
- * locked in Draft mode). The host is told when this changes, such as to turn a focus plugin on and off.
+ * Whether the writer is writing in a block at this offset: in its writing and free to edit it (not a block showing a
+ * kept revision, which is read-only). The host is told when this changes, such as to turn a focus plugin on and off.
  */
 export function writingAt(text: string, pos: number): boolean {
   const at = bodyLineAt(text, pos);
-  return at !== null && !(at.block.firstDraft && at.block.mode === "writing");
+  return at !== null && !showsKept(at.block);
 }
 
-/** Whether a block is still being drafted: in Draft mode and never reviewed, so it has no kept first draft. */
+/** Whether a block is still being drafted: a free-write block, or a revision block with nothing kept (revision 1). */
 export function drafting(block: WritingBlock): boolean {
-  return block.mode === "writing" && !block.firstDraft;
+  return block.type === "freewrite" || block.revisions.length === 0;
 }
 
-/** Whether a block's writing counts for the timer: it's timed, and still being drafted (see `drafting`). */
+/**
+ * Whether a block's writing counts for the timer: it's timed, and open for writing, so a free-write block or a
+ * revision block showing its current revision, whatever it has kept (spec writing-timer, "Block timing"). A block
+ * showing a kept revision is read-only, so it isn't.
+ */
 export function stillWriting(block: WritingBlock): boolean {
-  return block.timer && drafting(block);
+  return block.timer && (block.type === "freewrite" || !showsKept(block));
 }
 
-/** Whether an offset is in the writing of a timed block that is still being written (see `stillWriting`). */
+/** Whether an offset is in the writing of a timed block that is open for writing (see `stillWriting`). */
 export function stillWritingAt(text: string, pos: number): boolean {
   const at = bodyLineAt(text, pos);
   return at !== null && stillWriting(at.block);
@@ -469,44 +591,174 @@ export function newBlockAt(
   return { from: fromLine + 1, to: fromLine, lines: fence(["", ...block], fromLine), cursorLine: 2, cursorCh: 2 };
 }
 
-// ---------- Modes and the first draft ----------
+// ---------- Revisions: keeping, showing, restoring, renaming, deleting ----------
 
-/** Why a block can't enter review, or null if it can. */
-export function cannotReview(block: WritingBlock): string | null {
+/** What the writer asks a revision block to do. Kept revisions are named by their index in `revisions`. */
+export type RevisionAction =
+  | { kind: "new" }
+  | { kind: "show"; index: number | "current" }
+  | { kind: "step"; by: -1 | 1 }
+  | { kind: "changes"; on: boolean }
+  | { kind: "restore"; index: number }
+  | { kind: "rename"; index: number; name: string }
+  | { kind: "delete"; index: number };
+
+export type RevisionChange = { change: TextChange; message?: string } | { refused: string } | { unchanged: true };
+
+/** Today as `YYYY-MM-DD`, in local time: the date a revision is kept on. */
+export function localDay(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** Why the current text can't be kept as a revision, or null if it can. */
+export function cannotKeep(block: WritingBlock): string | null {
   if (block.text.includes("%%")) {
-    return "This writing contains %%, which would end the hidden first draft early. Remove it to review.";
+    return "This writing contains %%, which would end its hidden revision early. Remove it to keep a revision.";
   }
   return null;
 }
 
-/** The comment that keeps a first draft, without the blank line before it. */
-export function firstDraftComment(text: string, mode: BlockMode): string[] {
-  return [`%% writing-block first-draft ${mode}`, ...text.split("\n"), "%%"];
+/** The comment that keeps a revision. */
+export function revisionComment(r: Pick<KeptRevision, "number" | "date" | "name" | "text">): string[] {
+  const head = [`%% writing-block revision ${r.number}`, r.date, r.name].filter(Boolean).join(" ");
+  return [head, ...r.text.split("\n"), "%%"];
 }
 
-export type ModeChange = { change: TextChange } | { refused: string } | { unchanged: true };
+/** The shows line for what a block shows. */
+export function showsLine(number: number | "current", changes: boolean): string {
+  return `%% writing-block shows ${number}${changes ? " changes" : ""} %%`;
+}
+
+/** The lines kept below a block, without the blank line above them: none when nothing is kept. */
+function runLines(revisions: Omit<KeptRevision, "start" | "end">[], shows: number | "current", changes: boolean): string[] {
+  if (!revisions.length) return [];
+  const shown = shows === "current" ? "current" : (revisions[shows]?.number ?? "current");
+  return [showsLine(shown, changes), ...revisions.flatMap(revisionComment)];
+}
+
+/** The smallest change that turns `before` into `after`, both starting at `offset` in the note. */
+function smallestChange(before: string, after: string, offset: number): TextChange {
+  let a = 0;
+  while (a < before.length && a < after.length && before[a] === after[a]) a++;
+  let b = 0;
+  while (b < before.length - a && b < after.length - a && before[before.length - 1 - b] === after[after.length - 1 - b]) b++;
+  return { from: offset + a, to: offset + before.length - b, insert: after.slice(a, after.length - b) };
+}
 
 /**
- * Switch a block to a mode. The first switch away from Writing saves the block's text as the first draft below
- * it; after that, only the mode word in the comment changes. The writing itself is never touched.
+ * What an action does to a revision block, as the smallest change to the note (spec writing-blocks, "New revision"
+ * to "Delete a revision"). The block's text changes only for Restore. An older first-draft comment is rewritten in
+ * the new format by the first action that changes anything. `today` is the date a revision is kept on.
  */
-export function setMode(text: string, block: WritingBlock, mode: BlockMode): ModeChange {
-  if (block.type === "freewrite") return { unchanged: true };
-  const starts = lineStarts(text);
-  const fd = block.firstDraft;
-  if (!fd) {
-    if (mode === "writing") return { unchanged: true };
-    const refused = cannotReview(block);
-    if (refused) return { refused };
-    const end = lineInfo(text, starts, block.end).to;
-    return { change: { from: end, to: end, insert: "\n\n" + firstDraftComment(block.text, mode).join("\n") } };
+export function reviseBlock(text: string, block: WritingBlock, action: RevisionAction, today: string): RevisionChange {
+  if (block.type !== "revision") return { unchanged: true };
+  const revisions = block.revisions.map(({ number, date, name, text }) => ({ number, date, name, text }));
+  let shows = block.shows;
+  let changes = block.changes;
+  let body: string | null = null;
+  let message: string | undefined;
+  const at = (i: number) => revisions[i];
+  switch (action.kind) {
+    case "new": {
+      const refused = cannotKeep(block);
+      if (refused) return { refused };
+      revisions.push({ number: block.current, date: today, name: "", text: block.text });
+      shows = "current";
+      break;
+    }
+    case "show":
+      if (action.index !== "current" && !at(action.index)) return { unchanged: true };
+      shows = action.index;
+      break;
+    case "step": {
+      const order: (number | "current")[] = [...revisions.map((_, i) => i), "current"];
+      const next = order[order.indexOf(shows) + action.by];
+      if (next === undefined) return { unchanged: true };
+      shows = next;
+      break;
+    }
+    case "changes":
+      if (!revisions.length) return { unchanged: true };
+      changes = action.on;
+      break;
+    case "restore": {
+      const from = at(action.index);
+      if (!from) return { unchanged: true };
+      const refused = cannotKeep(block);
+      if (refused) return { refused };
+      const newest = revisions[revisions.length - 1];
+      if (newest?.text !== block.text) {
+        revisions.push({ number: block.current, date: today, name: "", text: block.text });
+        message = `Kept revision ${block.current} and restored revision ${from.number}.`;
+      } else message = `Restored revision ${from.number}.`;
+      body = from.text;
+      shows = "current";
+      break;
+    }
+    case "rename": {
+      const r = at(action.index);
+      if (!r) return { unchanged: true };
+      const name = action.name.replace(/\s*[\r\n]+\s*/g, " ").trim();
+      if (name.includes("%%")) return { refused: "A revision's name can't contain %%." };
+      r.name = name;
+      break;
+    }
+    case "delete":
+      if (!at(action.index)) return { unchanged: true };
+      revisions.splice(action.index, 1);
+      shows = "current";
+      break;
   }
-  if (fd.mode === mode) return { unchanged: true };
-  const open = lineInfo(text, starts, fd.start);
-  const word = open.text.match(/(writing|review|edited)\s*$/);
-  if (!word || word.index === undefined) return { unchanged: true };
-  const from = open.from + word.index;
-  return { change: { from, to: from + fd.mode.length, insert: mode } };
+  const starts = lineStarts(text);
+  const header = lineInfo(text, starts, block.start);
+  const regionEnd = lineInfo(text, starts, blockLastLine(block)).to;
+  const before = text.slice(header.to, regionEnd);
+  const oldBody = text.slice(header.to, lineInfo(text, starts, block.end).to);
+  const newBody = body === null ? oldBody : blockLines(body.split("\n")).slice(1).map((l) => "\n" + l).join("");
+  const kept = runLines(revisions, shows, changes);
+  const after = newBody + (kept.length ? "\n\n" + kept.join("\n") : "");
+  if (after === before) return { unchanged: true };
+  const change = smallestChange(before, after, header.to);
+  return message ? { change, message } : { change };
+}
+
+// ---------- The toolbar's controls ----------
+
+export interface RevisionMenuItem {
+  label: string;
+  index: number | "current";
+  shown: boolean;
+}
+
+/** A revision's label: "Revision 2", then its date and name when it has them. */
+export function revisionLabel(r: Pick<KeptRevision, "number" | "date" | "name">): string {
+  return [`Revision ${r.number}`, r.date, r.name].filter(Boolean).join(" · ");
+}
+
+/** The revisions in a block's selector menu, newest first, with the one shown marked ("New revision" follows them). */
+export function revisionMenu(block: WritingBlock): RevisionMenuItem[] {
+  const items: RevisionMenuItem[] = [{ label: `Revision ${block.current} · current`, index: "current", shown: block.shows === "current" }];
+  for (let i = block.revisions.length - 1; i >= 0; i--) {
+    const r = block.revisions[i];
+    if (r) items.push({ label: revisionLabel(r), index: i, shown: block.shows === i });
+  }
+  return items;
+}
+
+/** Which revision controls a block's toolbar shows (spec writing-blocks, "The block's toolbar"). */
+export interface ToolbarControls {
+  /** The selector's label, or null for a free-write block. */
+  selector: string | null;
+  /** Whether Show edits is offered: the shown revision has one before it. */
+  changes: boolean;
+  /** Restore, Rename and Delete: only while a kept revision is shown. */
+  icons: boolean;
+}
+
+export function toolbarControls(block: WritingBlock): ToolbarControls {
+  if (block.type !== "revision") return { selector: null, changes: false, icons: false };
+  return { selector: `Revision ${shownNumber(block)}`, changes: previousRevision(block) !== null, icons: showsKept(block) };
 }
 
 // ---------- Guards while editing ----------
@@ -568,19 +820,19 @@ export function breaksHeader(text: string, from: number, to: number, insert: str
 }
 
 /**
- * Where the cursor goes if it would rest somewhere the writer can't see: on a block's hidden header, or by the
- * folded first draft (its edges and the blank line above it). Null to leave it. `previous` is where it came from;
+ * Where the cursor goes if it would rest somewhere the writer can't see: on a block's hidden header, or by its
+ * folded kept revisions (their edges and the blank line above them). Null to leave it. `previous` is where it came from;
  * `pointer` is true for a click or tap.
  * - Header: into the writing (from above, or a click); out to the line above (Left or Up from the first paragraph);
  *   into the last paragraph (Up from below the block).
- * - First draft: past it in the direction of travel, below it or back into the writing. With the cursor strictly
- *   inside the comment (opened by a click on it), it's left alone, so the draft can still be edited by hand.
- * Locked blocks (Draft mode after review) have their own rule, `outsideLocked`.
+ * - Kept revisions: past them in the direction of travel, below them or back into the writing. With the cursor
+ *   strictly inside them (opened by a click), it's left alone, so they can still be edited by hand.
+ * Locked blocks (showing a kept revision) have their own rule, `outsideLocked`.
  */
 export function cursorStop(text: string, head: number, previous: number, pointer: boolean): number | null {
   const starts = lineStarts(text);
   for (const b of findBlocks(text)) {
-    if (b.firstDraft && b.mode === "writing") continue;
+    if (showsKept(b)) continue;
     const header = lineInfo(text, starts, b.start);
     const last = lineInfo(text, starts, b.end);
     if (head >= header.from && head <= header.to && b.end > b.start) {
@@ -590,9 +842,9 @@ export function cursorStop(text: string, head: number, previous: number, pointer
       if (previous > last.to) return last.to;
       return header.from > 0 ? header.from - 1 : writing;
     }
-    if (!b.firstDraft) continue;
-    const open = lineInfo(text, starts, b.firstDraft.start);
-    const close = lineInfo(text, starts, b.firstDraft.end);
+    if (!b.run) continue;
+    const open = lineInfo(text, starts, b.run.start);
+    const close = lineInfo(text, starts, b.run.end);
     const inGap = (head > last.to && head <= open.from) || head === close.to;
     if (!inGap) continue;
     const forward = !pointer && previous < head;
@@ -610,7 +862,7 @@ export function keepApart(text: string, from: number, to: number, insert: string
   if (to !== from || !insert || insert.startsWith("\n")) return { from, to, insert };
   const starts = lineStarts(text);
   for (const b of findBlocks(text)) {
-    if (b.firstDraft) continue;
+    if (b.run) continue;
     const below = lineInfo(text, starts, b.end + 1);
     if (b.end + 1 < starts.length && below.text.trim() === "" && from === below.from && below.to === below.from) {
       return { from, to, insert: "\n" + insert };
@@ -619,25 +871,25 @@ export function keepApart(text: string, from: number, to: number, insert: string
   return { from, to, insert };
 }
 
-/** A block's kept first draft, with the blank line above it and the line break after it, as offsets. */
-export interface GuardedDraft {
-  /** The whole block, header to closing `%%`: deleting all of it at once is allowed. */
+/** A block's kept revisions (with its shows line), the blank line above them and the line break after, as offsets. */
+export interface GuardedRun {
+  /** The whole block, header to the last closing `%%`: deleting all of it at once is allowed. */
   blockFrom: number;
-  /** The blank line above the comment, through the line break after its closing `%%`. */
+  /** The blank line above the comments, through the line break after the last closing `%%`. */
   from: number;
   to: number;
-  /** The comment itself, `%%` to `%%`: with the cursor in here, the writer is editing it by hand. */
+  /** The comments themselves, first `%%` to last: with the cursor in here, the writer is editing them by hand. */
   commentFrom: number;
   commentTo: number;
 }
 
-export function guardedDrafts(text: string): GuardedDraft[] {
+export function guardedRuns(text: string): GuardedRun[] {
   const starts = lineStarts(text);
-  const out: GuardedDraft[] = [];
+  const out: GuardedRun[] = [];
   for (const b of findBlocks(text)) {
-    if (!b.firstDraft) continue;
-    const open = lineInfo(text, starts, b.firstDraft.start);
-    const close = lineInfo(text, starts, b.firstDraft.end);
+    if (!b.run) continue;
+    const open = lineInfo(text, starts, b.run.start);
+    const close = lineInfo(text, starts, b.run.end);
     out.push({
       blockFrom: lineInfo(text, starts, b.start).from,
       from: lineInfo(text, starts, b.end).to + 1,
@@ -650,11 +902,11 @@ export function guardedDrafts(text: string): GuardedDraft[] {
 }
 
 /**
- * Whether an edit (`from`–`to` replaced) would damage a kept first draft by accident: it touches the comment or the
- * blank line above it, while the cursor wasn't in the comment and the edit isn't deleting the whole block.
+ * Whether an edit (`from`–`to` replaced) would damage kept revisions by accident: it touches the comments or the
+ * blank line above them, while the cursor wasn't in them and the edit isn't deleting the whole block.
  */
-export function damagesFirstDraft(
-  drafts: GuardedDraft[],
+export function damagesRevisions(
+  drafts: GuardedRun[],
   from: number,
   to: number,
   cursorFrom: number,
@@ -672,7 +924,7 @@ export function damagesFirstDraft(
   });
 }
 
-// ---------- Review: what changed since the first draft ----------
+// ---------- Edits: what changed since the revision before ----------
 
 export interface DiffSegment {
   kind: "same" | "added" | "removed";
@@ -682,7 +934,7 @@ export interface DiffSegment {
 }
 
 /**
- * The changes from the first draft to the current text, in order. Paragraph breaks are text too, so adding or
+ * The changes from one revision to the next, in order. Paragraph breaks are text too, so adding or
  * removing one is a change. Bounded in time: a very long, heavily rewritten block gets a coarser diff, never a hang.
  */
 export function diffSegments(before: string, after: string): DiffSegment[] {
@@ -736,9 +988,9 @@ export function plainParagraphs(text: string): ReviewSpan[][] {
   return text.split("\n").map((line) => (line ? [{ kind: "same" as const, text: line }] : []));
 }
 
-// ---------- Draft mode after review: the block is locked ----------
+// ---------- Showing a kept revision: the block is locked ----------
 
-/** A reviewed block shown in Draft mode, from its header to the end of its first draft: read-only while editing. */
+/** A block showing a kept revision, from its header to the end of its kept revisions: read-only while editing. */
 export interface LockedRange {
   from: number;
   to: number;
@@ -747,8 +999,8 @@ export interface LockedRange {
 export function lockedRanges(text: string): LockedRange[] {
   const starts = lineStarts(text);
   return findBlocks(text)
-    .filter((b) => b.firstDraft && b.mode === "writing")
-    .map((b) => ({ from: lineInfo(text, starts, b.start).from, to: lineInfo(text, starts, b.firstDraft?.end ?? b.end).to }));
+    .filter(showsKept)
+    .map((b) => ({ from: lineInfo(text, starts, b.start).from, to: lineInfo(text, starts, blockLastLine(b)).to }));
 }
 
 /**

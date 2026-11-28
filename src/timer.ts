@@ -8,7 +8,7 @@
  *
  * A note with a timed block (`timer` in its header, any note) is timed by block: only writing in a timed block still
  * being written counts, the first keystroke there starts a timer when none is in use, the timer lives in the block's
- * toolbar instead of the note's header, and a revision block's first review stops it and logs the minutes.
+ * toolbar instead of the note's header, and each revision a block keeps stops it and logs the minutes.
  *
  * Time is kept as timestamps, not a ticking counter, so it stays right when a phone
  * puts Obsidian in the background and survives a reload.
@@ -219,14 +219,14 @@ export class WritingTimer {
   }
 
   /**
-   * A block in `path` was reviewed for the first time, leaving the note as `text`. If the timer is on that note, stop
-   * and log; then, if another block is still in Draft, arm it again with the same goal. This re-arm ignores "Time
-   * practice writing": the writer was already timing this note.
+   * A block in `path` kept a revision, leaving the note as `text`: the end of a pass. If the timer is on that note,
+   * stop and log; then, if a timed block is still open for writing, arm a timer for the next pass, with the goal the
+   * note has now. This re-arm ignores "Time practice writing": the writer was already timing this note.
    */
-  async blockReviewed(path: string, text: string): Promise<void> {
+  async revisionKept(path: string, text: string): Promise<void> {
     const file = this.plugin.app.vault.getFileByPath(path);
     if (file) this.timingOf(file, text);
-    const r = T.afterFirstReview(this.state, path, text, file ? this.goalOf(file, text) : 0);
+    const r = T.afterRevisionKept(this.state, path, text, file ? this.goalOf(file, text) : 0);
     if (!r.log) return;
     await this.stop();
     if (r.rearmGoal !== null) this.state = T.armed(path, r.rearmGoal);

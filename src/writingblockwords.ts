@@ -2,9 +2,9 @@
  * Counting the words in writing blocks, and telling the writer's own edits from everything else (spec word-log).
  * Pure, and part of the block code: it imports only the block model, so the block can count without Inkwell.
  */
-import { findBlocks, isHeader, type WritingBlock } from "./writingblocks";
+import { findBlocks, isHeader, previousRevision, shownNumber, shownText, showsKept, type WritingBlock } from "./writingblocks";
 
-/** Count prose words: ignores frontmatter, code blocks, comments (so a writing block's first draft), writing block headers, link targets. */
+/** Count prose words: ignores frontmatter, code blocks, comments (so a writing block's kept revisions), writing block headers, link targets. */
 export function countWords(text: string): number {
   const prose = text
     .replace(/^---\r?\n[\s\S]*?\r?\n---(\r?\n|$)/, "")
@@ -19,7 +19,7 @@ export function countWords(text: string): number {
   return prose.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu)?.length ?? 0;
 }
 
-/** The words in a note's writing blocks: each block's current text, never its first draft or anything outside it. */
+/** The words in a note's writing blocks: each block's current text, never its kept revisions or anything outside it. */
 export function blockWords(text: string): number {
   let n = 0;
   for (const b of findBlocks(text)) n += countWords(b.text);
@@ -29,28 +29,52 @@ export function blockWords(text: string): number {
 const plural = (n: number) => `${n.toLocaleString()} ${n === 1 ? "word" : "words"}`;
 
 /**
- * What the word count tool shows for a block: the words in what the block shows, and, once reviewed, how far the
- * writing has moved from the first draft. A reviewed block in Draft mode shows its first draft, so it counts that.
+ * What the word count tool shows for a block: the words in the revision it shows, and, when there's a revision
+ * before that one, how far the writing has moved since it (spec writing-blocks, "The block's word count").
  */
 export function wordCountLabel(block: WritingBlock): { text: string; label: string } {
-  const now = countWords(block.text);
-  if (!block.firstDraft) return { text: plural(now), label: `${plural(now)} in this block` };
-  const first = countWords(block.firstDraft.text);
-  if (block.mode === "writing") return { text: plural(first), label: `${plural(first)} in the first draft` };
-  const change = now - first;
+  const now = countWords(shownText(block));
+  const shown = showsKept(block) || block.revisions.length ? `revision ${shownNumber(block)}` : "this block";
+  const before = previousRevision(block);
+  if (!before) return { text: plural(now), label: `${plural(now)} in ${shown}` };
+  const then = countWords(before.text);
+  const change = now - then;
   const sign = change > 0 ? "+" : change < 0 ? "−" : "±";
   return {
     text: `${plural(now)} (${sign}${Math.abs(change).toLocaleString()})`,
-    label: `${plural(now)} now, ${plural(first)} in the first draft`,
+    label: `${plural(now)} in ${shown}, ${plural(then)} in revision ${before.number}`,
   };
 }
 
 /** The user event on edits Inkwell's block keys make for the writer (Enter, Shift+Enter, Backspace, Delete in a block). */
 export const INKWELL_EDIT = "inkwell.block-key";
 
+/** The user event on Inkwell's revision changes (keeping, showing, restoring): never the writer's typing. */
+export const REVISION_EDIT = "inkwell.block-revision";
+
+/**
+ * Inkwell's last revision change in an editor, so undoing or redoing it isn't counted as writing: a Restore puts
+ * back words the writer didn't type, and undo takes them away again (spec writing-blocks, "Restore a revision").
+ * Changes are compared as their JSON (CodeMirror's `ChangeSet.toJSON`).
+ */
+export class RevisionHistory {
+  private last: string[] = [];
+
+  /** A revision change landed: its changes, and their inverse. */
+  kept(changes: string, inverse: string): void {
+    this.last = [changes, inverse];
+  }
+
+  /** Whether an edit is the undo or redo of the last revision change. */
+  undoes(userEvent: string | undefined, changes: string): boolean {
+    return (userEvent === "undo" || userEvent === "redo") && this.last.includes(changes);
+  }
+}
+
 /**
  * Whether an edit is the writer's own writing: typing, deleting, moving text, undo and redo, and Inkwell's block keys.
- * An edit with no user event (a note reloaded after sync or another app, Inkwell's own rewrites, a mode switch) isn't.
+ * An edit with no user event (a note reloaded after sync or another app, Inkwell's own rewrites) isn't, and neither
+ * is a revision change (`REVISION_EDIT`).
  */
 export function countsAsWriting(userEvent: string | undefined): boolean {
   if (!userEvent) return false;

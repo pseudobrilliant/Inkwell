@@ -9,12 +9,12 @@
 **Migration**: See "New revision" and "Older first drafts", which reads blocks reviewed before this change.
 
 ### Requirement: Review mode
-**Reason**: Review is now the Changes toggle, and it compares with the revision before, not always the first draft.
-**Migration**: See "Changes".
+**Reason**: Review is now the "Show edits" button, and it compares with the revision before, not always the first draft.
+**Migration**: See "Showing edits".
 
 ### Requirement: Edited mode
-**Reason**: Edited is now the current revision with Changes off.
-**Migration**: See "Changes".
+**Reason**: Edited is now the current revision with edits hidden.
+**Migration**: See "Showing edits".
 
 ### Requirement: Draft mode after review
 **Reason**: Looking back at the first draft is now showing kept revision 1, and any kept revision can be shown.
@@ -22,7 +22,7 @@
 
 ### Requirement: Switching modes
 **Reason**: There are no modes. What the block shows is kept in the note's shows line.
-**Migration**: See "Showing a revision" and "Turning Changes on and off".
+**Migration**: See "Showing a revision" and "Show edits and Hide edits".
 
 ### Requirement: The first draft is protected
 **Reason**: Every kept revision is protected, not only the first draft.
@@ -33,7 +33,7 @@
 **Migration**: See "Missing or damaged revisions".
 
 ### Requirement: Block toolbar
-**Reason**: The modes are replaced by the revision selector, Changes and the revision icons.
+**Reason**: The modes are replaced by the revision selector, the edits button and the revision icons.
 **Migration**: See "The block's toolbar" and "Revision icons on the toolbar".
 
 ### Requirement: Word counts
@@ -49,6 +49,30 @@
 **Migration**: See "No revisions in a free-write block".
 
 ## MODIFIED Requirements
+
+### Requirement: Block format
+Inkwell SHALL treat a callout of type `writing` (`> [!writing]`, with an optional title after it) as a writing block, in any note. The block's lines hold the writing as it is now, including lines without `>` that Markdown joins to the callout. The block SHALL be plain Markdown that reads as a callout without Inkwell.
+
+#### Scenario: A writing callout is a writing block
+- **GIVEN** a note containing `> [!writing] Opening` followed by `> The chapel door had never had a lock.`
+- **WHEN** Inkwell reads the note
+- **THEN** it finds one writing block titled "Opening" whose text is "The chapel door had never had a lock."
+
+Test: tests/writingblocks.test.ts › "finds a writing callout and its text"
+
+#### Scenario: A line without > straight after the writing
+- **GIVEN** a writing block whose last line is followed directly by a line of text with no `>`
+- **WHEN** Inkwell reads the note
+- **THEN** that line is part of the block, as Obsidian shows it
+
+Test: tests/writingblocks.test.ts › "includes text straight after a line of writing, as Obsidian shows it"
+
+#### Scenario: Two blocks in one note
+- **GIVEN** a note with two writing callouts separated by other text
+- **WHEN** Inkwell reads the note
+- **THEN** it finds two blocks, each with its own text and what it shows
+
+Test: tests/writingblocks.test.ts › "finds two blocks, each with what it shows"
 
 ### Requirement: Comment marks in the writing
 IF the current text contains `%%`, THEN Inkwell SHALL refuse "New revision" and Restore and show a notice, leaving the note unchanged.
@@ -126,12 +150,12 @@ IF a block's header names no type and kept revisions, or an older first-draft co
 #### Scenario: An older reviewed block
 - **GIVEN** a `> [!writing]` block with a `%% writing-block first-draft review` comment below it
 - **WHEN** Inkwell reads the note
-- **THEN** it's a revision block with kept revision 1, showing the current revision with Changes on
+- **THEN** it's a revision block with kept revision 1, showing the current revision with edits shown
 
 Test: tests/writingblocks.test.ts › "a plain block with a kept first draft is a revision block"
 
 ### Requirement: Free-write block
-WHILE a block is a free-write block, Inkwell SHALL show its text and let the writer edit it normally, with no revisions: no selector, no Changes, and nothing kept below it. Every editing behaviour of a block (typing, paragraphs, line breaks, leaving the block, its word count) SHALL apply to it unchanged.
+WHILE a block is a free-write block, Inkwell SHALL show its text and let the writer edit it normally, with no revisions: no selector, no edits button, and nothing kept below it. Every editing behaviour of a block (typing, paragraphs, line breaks, leaving the block, its word count) SHALL apply to it unchanged.
 
 #### Scenario: Writing in a free-write block
 - **GIVEN** a free-write block in Live Preview
@@ -159,17 +183,17 @@ Test: tests/writingblocks.test.ts › "reads a block's kept revisions and what i
 Test: tests/writingblocks.test.ts › "a revision block with nothing kept is revision 1"
 
 ### Requirement: The shows line
-WHILE a revision block has kept revisions, Inkwell SHALL say what it shows in a shows line one blank line below the block, above the kept revisions: `%% writing-block shows <which>[ changes] %%`, where `<which>` is `current` or a kept revision's number, and `changes` means Changes is on. It SHALL be kept in the note, so the block shows the same after a reload or on another device.
+WHILE a revision block has kept revisions, Inkwell SHALL say what it shows in a shows line one blank line below the block, above the kept revisions: `%% writing-block shows <which>[ changes] %%`, where `<which>` is `current` or a kept revision's number, and `changes` means edits are shown. It SHALL be kept in the note, so the block shows the same after a reload or on another device.
 
 #### Scenario: Reading what's shown
 - **GIVEN** a block with kept revisions whose shows line is `%% writing-block shows 1 changes %%`
 - **WHEN** Inkwell reads the note
-- **THEN** the block shows revision 1, with Changes on
+- **THEN** the block shows revision 1, with edits shown
 
 Test: tests/writingblocks.test.ts › "reads a block's kept revisions and what it shows"
 
 ### Requirement: New revision
-WHEN the writer picks "New revision" in a revision block's selector menu, or runs "New revision" with the cursor in a revision block, Inkwell SHALL keep the current text as the next kept revision, numbered one more than the highest kept, dated today, with no name, and show the current revision. The block's text SHALL be unchanged. The first New revision SHALL also write the shows line, with Changes off. Undo SHALL reverse it.
+WHEN the writer picks "New revision" in a revision block's selector menu, or runs "New revision" with the cursor in a revision block, Inkwell SHALL keep the current text as the next kept revision, numbered one more than the highest kept, dated today, with no name, and show the current revision. The block's text SHALL be unchanged. The first New revision SHALL also write the shows line, with edits hidden. Undo SHALL reverse it.
 
 #### Scenario: The first draft is kept
 - **GIVEN** a revision block with nothing kept, holding "I have been here before.", on 2026-11-12
@@ -182,7 +206,7 @@ Test: tests/writingblocks.test.ts › "the first new revision keeps the text as 
 #### Scenario: Another pass
 - **GIVEN** a block with kept revisions 1 and 2, whose current text has since been revised
 - **WHEN** the writer picks "New revision"
-- **THEN** revision 3 is kept below revision 2 with the current text, the selector shows "Revision 4", and Changes, if on, shows no marks
+- **THEN** revision 3 is kept below revision 2 with the current text, the selector shows "Revision 4", and the edits, if shown, show no marks
 
 Test: tests/writingblocks.test.ts › "a new revision is kept after the others, and changes start again"
 
@@ -244,48 +268,48 @@ Test: tests/writingblocks.test.ts › "typing into a block showing a kept revisi
 
 Test: tests/writingblocks.test.ts › "the end of a locked block is locked too"
 
-### Requirement: Changes
-WHILE Changes is on, Inkwell SHALL mark, in the revision the block shows, words added since the revision before it highlighted and words removed struck through, with paragraph breaks unmarked. Before the current revision is the newest kept revision, and the marks SHALL update as the writer types. Before kept revision N is the highest kept revision below N. WHILE Changes is off, the text SHALL show clean. The current revision SHALL be editable either way.
+### Requirement: Showing edits
+WHILE edits are shown, Inkwell SHALL mark, in the revision the block shows, words added since the revision before it highlighted and words removed struck through, with paragraph breaks unmarked. Before the current revision is the newest kept revision, and the marks SHALL update as the writer types. Before kept revision N is the highest kept revision below N. WHILE they are hidden, the text SHALL show clean. The current revision SHALL be editable either way.
 
-#### Scenario: Changes while revising
-- **GIVEN** a block whose newest kept revision is "I have been here before.", showing the current revision with Changes on
+#### Scenario: Edits while revising
+- **GIVEN** a block whose newest kept revision is "I have been here before.", showing the current revision with edits shown
 - **WHEN** the writer changes "been here" to "come back"
 - **THEN** "been here" shows struck through and "come back" shows highlighted
 
 Test: tests/writingblocks.test.ts › "diff marks replaced words as removed then added" [the drawing is checked by hand]
 
 #### Scenario: No changes yet
-- **GIVEN** a block that has just had "New revision", with Changes on
+- **GIVEN** a block that has just had "New revision", with edits shown
 - **WHEN** the writer views it
 - **THEN** the text shows with no marks
 
 Test: tests/writingblocks.test.ts › "no changes gives no marks"
 
 #### Scenario: Paragraph breaks aren't marked
-- **WHEN** with Changes on the writer splits one paragraph into two, or joins two
+- **WHEN** with edits shown the writer splits one paragraph into two, or joins two
 - **THEN** the block shows the new paragraphs with no mark for the break, and words added or removed around it are still marked
 
 Test: tests/writingblocks.test.ts › "paragraph breaks change the layout without a mark"
 
-#### Scenario: Changes in an older revision
-- **GIVEN** kept revision 1 "I have been here before." and revision 2 "I have come back before.", with Changes on
+#### Scenario: Edits in an older revision
+- **GIVEN** kept revision 1 "I have been here before." and revision 2 "I have come back before.", with edits shown
 - **WHEN** the writer shows revision 2
 - **THEN** "been here" shows struck through and "come back" highlighted, and the text can't be edited
 
 Test: tests/writingblocks.test.ts › "a kept revision's changes are against the one before it"
 
-### Requirement: Turning Changes on and off
-WHEN the writer taps Changes on the toolbar, or runs "Toggle changes" with the cursor in a revision block, Inkwell SHALL turn Changes on or off, changing only the `changes` word on the shows line, and undo SHALL reverse it. IF the shown revision has no revision before it, THEN Inkwell SHALL NOT offer Changes.
+### Requirement: Show edits and Hide edits
+WHEN the writer taps the edits button, or runs "Show or hide edits" with the cursor in a revision block, Inkwell SHALL show or hide the edits, changing only the `changes` word on the shows line, and undo SHALL reverse it. The button SHALL name what a tap does: "Show edits" with an eye icon on clean text, "Hide edits" with a crossed-out eye, marked, while edits show. IF the shown revision has no revision before it, THEN Inkwell SHALL NOT offer it.
 
-#### Scenario: Turning Changes off
-- **GIVEN** a block showing the current revision with Changes on
-- **WHEN** the writer taps Changes
-- **THEN** the shows line reads `%% writing-block shows current %%`, nothing else in the note changes, and the text shows with no marks
+#### Scenario: Hiding edits
+- **GIVEN** a block showing the current revision with edits shown, and its button reading "Hide edits"
+- **WHEN** the writer taps it
+- **THEN** the button reads "Show edits", the shows line reads `%% writing-block shows current %%`, nothing else in the note changes, and the text shows with no marks
 
 Test: tests/writingblocks.test.ts › "toggling changes changes only the shows line" [the drawing is checked by hand]
 
 ### Requirement: The block's toolbar
-Inkwell SHALL show a toolbar across the top of every writing block, in reading view and in Live Preview whether or not the cursor is inside the block. For a revision block it SHALL show the revision selector, then the Changes toggle, marked when on, then the revision icons; for a free-write block, the label "Free-write", which does nothing when tapped. The host's tools SHALL come after them. Every control SHALL work by tap, on desktop and on a phone.
+Inkwell SHALL show a toolbar across the top of every writing block, in reading view and in Live Preview whether or not the cursor is inside the block. For a revision block it SHALL show the revision selector, then the edits button ("Show edits" or "Hide edits"), then the revision icons; for a free-write block, the label "Free-write", which does nothing when tapped. The host's tools SHALL come after them. Every control SHALL work by tap, on desktop and on a phone.
 
 #### Scenario: The toolbar is always there
 - **GIVEN** a revision block in Live Preview
@@ -297,21 +321,21 @@ Test: none yet [checked by hand in test-vault]
 #### Scenario: A block with nothing kept
 - **GIVEN** a revision block with no kept revision
 - **WHEN** the writer looks at its toolbar
-- **THEN** it shows "Revision 1" and the word count, and no Changes toggle and no revision icons
+- **THEN** it shows "Revision 1" and the word count, and no edits button and no revision icons
 
 Test: tests/writingblocks.test.ts › "the toolbar's controls follow what the block shows" [the drawing is checked by hand]
 
 #### Scenario: Showing the current revision
 - **GIVEN** a block with kept revisions 1 and 2, showing the current revision
 - **WHEN** the writer looks at its toolbar
-- **THEN** it shows "Revision 3" and the Changes toggle, and no revision icons
+- **THEN** it shows "Revision 3" and the "Show edits" button, and no revision icons
 
 Test: tests/writingblocks.test.ts › "the toolbar's controls follow what the block shows" [the drawing is checked by hand]
 
 #### Scenario: A free-write block's toolbar
 - **GIVEN** a free-write block
 - **WHEN** the writer looks at its toolbar
-- **THEN** it shows "Free-write" and the word count, and no revision selector or Changes
+- **THEN** it shows "Free-write" and the word count, and no revision selector or edits button
 
 Test: tests/writingblocks.test.ts › "a free-write block has no revisions" [the toolbar's drawing is checked by hand]
 
@@ -321,7 +345,7 @@ WHILE a revision block shows a kept revision, its toolbar SHALL show three icon 
 #### Scenario: Showing a kept revision
 - **GIVEN** a block with kept revisions 1 and 2, showing revision 2
 - **WHEN** the writer looks at its toolbar
-- **THEN** it shows "Revision 2", the Changes toggle, and the Restore, Rename and Delete icons
+- **THEN** it shows "Revision 2", the "Show edits" button, and the Restore, Rename and Delete icons
 
 Test: tests/writingblocks.test.ts › "the toolbar's controls follow what the block shows" [the drawing is checked by hand]
 
@@ -419,7 +443,7 @@ WHILE the cursor isn't inside them, Inkwell SHALL fold a block's shows line and 
 Test: tests/writingblocks.test.ts › "the folded revisions are passed over, never opened by moving" [the fold is checked by hand]
 
 ### Requirement: Missing or damaged revisions
-IF a block's shows line is missing, can't be read, or names a revision that isn't kept, THEN Inkwell SHALL show the current revision with Changes off. IF a kept revision's opening line can't be read, or the first line holding `%%` after it isn't a bare `%%`, THEN Inkwell SHALL keep only the revisions before it, SHALL NOT read past that line, and SHALL NOT change or remove it.
+IF a block's shows line is missing, can't be read, or names a revision that isn't kept, THEN Inkwell SHALL show the current revision with edits hidden. IF a kept revision's opening line can't be read, or the first line holding `%%` after it isn't a bare `%%`, THEN Inkwell SHALL keep only the revisions before it, SHALL NOT read past that line, and SHALL NOT change or remove it.
 
 #### Scenario: Comments deleted by hand
 - **GIVEN** a block whose shows line and kept revisions the writer deleted
@@ -443,12 +467,12 @@ Test: tests/writingblocks.test.ts › "a damaged closing %% keeps only the revis
 Test: tests/writingblocks.test.ts › "a shows line naming no kept revision shows the current one"
 
 ### Requirement: Older first drafts
-IF a block is followed, after one blank line, by a `%% writing-block first-draft <mode>` comment, THEN Inkwell SHALL read it as kept revision 1, with no date, shown as follows: `writing` shows revision 1, `review` the current revision with Changes on, and `edited` the current revision with Changes off. Inkwell SHALL rewrite it as a shows line and revision 1, keeping its text, only in the writer's first change to that block's revisions or what it shows.
+IF a block is followed, after one blank line, by a `%% writing-block first-draft <mode>` comment, THEN Inkwell SHALL read it as kept revision 1, with no date, shown as follows: `writing` shows revision 1, `review` the current revision with edits shown, and `edited` the current revision with edits hidden. Inkwell SHALL rewrite it as a shows line and revision 1, keeping its text, only in the writer's first change to that block's revisions or what it shows.
 
 #### Scenario: An older reviewed block
 - **GIVEN** a revision block with a `%% writing-block first-draft edited` comment holding "I have been here before."
 - **WHEN** Inkwell reads the note
-- **THEN** the block has kept revision 1, "I have been here before.", with no date, and shows the current revision with Changes off
+- **THEN** the block has kept revision 1, "I have been here before.", with no date, and shows the current revision with edits hidden
 
 Test: tests/writingblocks.test.ts › "an older first draft reads as revision 1"
 
@@ -494,7 +518,7 @@ Test: tests/writingblocks.test.ts › "a block shows its words and the change si
 Test: tests/writingblocks.test.ts › "a block shows its words and the change since the revision before"
 
 ### Requirement: No revisions in a free-write block
-IF the writer tries to keep a revision, show another revision or turn on Changes in a free-write block, THEN Inkwell SHALL leave the note unchanged. The "New revision", "Toggle changes", "Show previous revision" and "Show next revision" commands, and "New revision" in the editor menu, SHALL NOT be offered with the cursor in a free-write block.
+IF the writer tries to keep a revision, show another revision or show edits in a free-write block, THEN Inkwell SHALL leave the note unchanged. The "New revision", "Show or hide edits", "Show previous revision" and "Show next revision" commands, and "New revision" in the editor menu, SHALL NOT be offered with the cursor in a free-write block.
 
 #### Scenario: Revisions aren't offered
 - **GIVEN** the cursor in a free-write block

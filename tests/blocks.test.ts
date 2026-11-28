@@ -45,12 +45,12 @@ describe("templates", () => {
 });
 
 describe("new notes start with a writing block", () => {
-  const empty = (text: string | undefined) => findBlocks(text ?? "").map((b) => [b.text, b.firstDraft, b.type]);
+  const empty = (text: string | undefined) => findBlocks(text ?? "").map((b) => [b.text, b.revisions.length, b.type]);
 
   it("a new story draft holds an empty writing block", async () => {
     const plugin = fakePlugin();
     await createShortStory(plugin, { title: "Tide", logline: "", genre: "", target: 0 }, { open: false });
-    expect(empty(plugin.app.textOf("02 - Stories/Tide/Tide - Draft.md"))).toEqual([["", null, "revision"]]);
+    expect(empty(plugin.app.textOf("02 - Stories/Tide/Tide - Draft.md"))).toEqual([["", 0, "revision"]]);
   });
 
   it("a new scene's body is an empty writing block, unless it's given one", async () => {
@@ -58,7 +58,7 @@ describe("new notes start with a writing block", () => {
     const plugin = fakePlugin(app);
     const project = projectFromFolder(plugin, app.folder("03 - Projects/Low"))!;
     const scene = await createScene(plugin, project, "Arrival", { open: false });
-    expect(empty(app.textOf(scene.path))).toEqual([["", null, "revision"]]);
+    expect(empty(app.textOf(scene.path))).toEqual([["", 0, "revision"]]);
     const given = await createScene(plugin, project, "Storm", { body: "It rained.", open: false });
     expect(app.textOf(given.path)).toMatch(/\nIt rained\.\n$/);
   });
@@ -67,7 +67,7 @@ describe("new notes start with a writing block", () => {
     const plugin = fakePlugin();
     const file = await ensureTodaysJournal(plugin);
     const text = plugin.app.textOf(file.path);
-    expect(empty(text)).toEqual([["", null, "freewrite"]]);
+    expect(empty(text)).toEqual([["", 0, "freewrite"]]);
     expect(findBlocks(text ?? "").map((b) => b.timer)).toEqual([true]);
     expect(text).toMatch(/\n## Daily Goals\n- \n\n## Ideas, Observations, Reflections\n\n\n## Journal Notes\n\n> \[!writing\|timer\]\n> \n\n## Writing\n\n## Words Written today\n```inkwell-entries\n```\n$/);
     expect(text).not.toMatch(/ktr-/);

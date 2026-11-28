@@ -10,21 +10,24 @@ import { editorInfoField, editorLivePreviewField, Notice, type Editor } from "ob
 import {
   backspaceAt,
   blockAtLine,
+  blockSignature,
   breaksHeader,
   cursorStop,
-  damagesFirstDraft,
+  damagesRevisions,
   deleteAt,
   diffSegments,
   endsWithBreak,
   enterAt,
   findBlocks,
-  guardedDrafts,
+  guardedRuns,
   inBlockWriting,
   keepApart,
   leaveAtEnd,
   lockedRanges,
   newBlockAt,
   outsideLocked,
+  previousText,
+  showsKept,
   prefixLength,
   quotePasted,
   shiftEnterAt,
@@ -36,9 +39,9 @@ import {
   FREEWRITE,
   type BlockKind,
 } from "./writingblocks";
-import { renderToolbar, switchInView, updateTools, type WritingBlockHost } from "./writingblocktoolbar";
+import { renderToolbar, reviseInView, updateTools, type WritingBlockHost } from "./writingblocktoolbar";
 import { drawBlockBody } from "./writingblockview";
-import { BlockWordTally, countsAsWriting, INKWELL_EDIT, type BlockWordsReport } from "./writingblockwords";
+import { BlockWordTally, countsAsWriting, INKWELL_EDIT, REVISION_EDIT, RevisionHistory, type BlockWordsReport } from "./writingblockwords";
 
 interface BlockDecorations {
   decorations: DecorationSet;
@@ -69,11 +72,11 @@ class ToolbarWidget extends WidgetType {
 
   /** Where the block is and what it shows: a toolbar with the same place is updated in place, not redrawn. */
   private get place(): string {
-    return `${this.block.start}:${this.block.end}:${this.block.mode}`;
+    return toolbarPlace(this.block);
   }
 
   eq(other: ToolbarWidget): boolean {
-    return other.place === this.place && other.block.text === this.block.text && other.block.firstDraft?.text === this.block.firstDraft?.text;
+    return other.place === this.place && other.block.text === this.block.text && previousText(other.block) === previousText(this.block);
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -81,9 +84,10 @@ class ToolbarWidget extends WidgetType {
     line.remove();
     line.dataset.place = this.place;
     const sourcePath = sourcePathOf(view.state);
-    renderToolbar(line, this.block, (mode) => switchInView(view, sourcePath, this.block.start, mode, this.host), {
+    renderToolbar(line, this.block, (action) => reviseInView(view, sourcePath, this.block.start, action, this.host), {
       sourcePath,
       tools: this.host.tools,
+      app: this.host.app,
     });
     return line;
   }
@@ -101,18 +105,23 @@ class ToolbarWidget extends WidgetType {
 }
 
 /**
- * The kept first draft, folded to one quiet line so it doesn't sit under the writing. The cursor passes over it;
- * only a click on it opens it, for editing by hand.
+ * A block's kept revisions, folded to one quiet line so they don't sit under the writing. The cursor passes over
+ * them; only a click opens them, for editing by hand.
  */
-class FirstDraftWidget extends WidgetType {
-  eq(): boolean {
-    return true;
+class RevisionsWidget extends WidgetType {
+  constructor(private count: number) {
+    super();
+  }
+
+  eq(other: RevisionsWidget): boolean {
+    return other.count === this.count;
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const el = view.dom.createDiv({ cls: "inkwell-wb-first-draft", text: "First draft kept" });
+    const text = `${this.count} ${this.count === 1 ? "revision" : "revisions"} kept`;
+    const el = view.dom.createDiv({ cls: "inkwell-wb-kept", text });
     el.remove();
-    el.setAttr("aria-label", "Click to open the first draft and edit it by hand");
+    el.setAttr("aria-label", "Click to open the kept revisions and edit them by hand");
     el.addEventListener("mousedown", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -122,7 +131,7 @@ class FirstDraftWidget extends WidgetType {
       } catch {
         return;
       }
-      // The start of the draft's text: strictly inside the comment, so it unfolds and stays open.
+      // The start of the second line: strictly inside the comments, so they unfold and stay open.
       const at = Math.min(view.state.doc.lineAt(pos).to + 1, view.state.doc.length);
       view.dispatch({ selection: EditorSelection.cursor(at), scrollIntoView: true, userEvent: "select.pointer" });
       view.focus();
@@ -130,7 +139,13 @@ class FirstDraftWidget extends WidgetType {
     return el;
   }
 }
-const firstDraftFold = Decoration.replace({ widget: new FirstDraftWidget(), block: true });
+const revisionsFold = (count: number) => Decoration.replace({ widget: new RevisionsWidget(count), block: true });
+
+/** What a block's toolbar shows, apart from the writing: a toolbar is redrawn only when this changes. */
+function toolbarPlace(b: WritingBlock): string {
+  const kept = b.revisions.map((r) => `${r.number} ${r.date} ${r.name}`).join(",");
+  return `${b.start}:${b.end}:${String(b.shows)}:${b.changes ? "changes" : ""}:${kept}`;
+}
 
 /**
  * An invisible, zero-width mark on an empty line of writing. With the `> ` hidden, an empty line has nothing to
@@ -149,7 +164,7 @@ class IndentAnchor extends WidgetType {
 }
 const indentAnchor = Decoration.widget({ widget: new IndentAnchor(), side: 1 });
 
-/** Text removed since the first draft, shown struck through where it was. */
+/** Text removed since the revision before, shown struck through where it was. */
 class RemovedWidget extends WidgetType {
   constructor(private text: string) {
     super();
@@ -169,8 +184,8 @@ class RemovedWidget extends WidgetType {
 
 const addedMark = Decoration.mark({ class: "inkwell-wb-added" });
 
-/** Review marks for a block, as decorations: its text offsets mapped to the note through each line's hidden `> `. */
-function reviewDecorations(state: EditorState, b: WritingBlock, firstDraft: string): Range<Decoration>[] {
+/** Edit marks for a block (Show edits), as decorations: its text offsets mapped to the note through each line's hidden `> `. */
+function reviewDecorations(state: EditorState, b: WritingBlock, previous: string): Range<Decoration>[] {
   const doc = state.doc;
   // Where each line of the block's text starts, in the text and in the note.
   const lines: { textFrom: number; docFrom: number; length: number }[] = [];
@@ -187,7 +202,7 @@ function reviewDecorations(state: EditorState, b: WritingBlock, firstDraft: stri
     return last ? last.docFrom + last.length : doc.line(b.start + 1).to;
   };
   const out: Range<Decoration>[] = [];
-  for (const seg of diffSegments(firstDraft, b.text)) {
+  for (const seg of diffSegments(previous, b.text)) {
     if (seg.kind === "removed") {
       // A removed paragraph break on its own isn't marked: the joined text shows it.
       if (seg.text.replace(/\\?\n/g, "").trim() === "") continue;
@@ -215,20 +230,21 @@ function build(state: EditorState, host: WritingBlockHost): BlockDecorations {
   for (const b of findBlocks(text)) {
     const header = doc.line(b.start + 1);
     const last = doc.line(b.end + 1);
-    if (b.firstDraft) {
-      const open = doc.line(b.firstDraft.start + 1);
-      const close = doc.line(b.firstDraft.end + 1);
-      // Folded unless the cursor is strictly inside it (opened with a click), so arriving next to it never opens
-      // it. The cursor skips it and the blank line above it in one step.
+    if (b.run) {
+      const open = doc.line(b.run.start + 1);
+      const close = doc.line(b.run.end + 1);
+      // Folded unless the cursor is strictly inside them (opened with a click), so arriving next to them never opens
+      // them. The cursor skips them and the blank line above them in one step.
       if (!within(open.from, close.to)) {
-        decos.push(firstDraftFold.range(open.from, close.to));
+        decos.push(revisionsFold(b.revisions.length).range(open.from, close.to));
         hidden.push(hide.range(last.to, close.to));
       }
     }
     // With the cursor elsewhere, Obsidian draws the callout, and `renderedToolbars` adds the toolbar to it.
-    // A reviewed block in Draft mode is locked: the cursor never enters it, so it always stays rendered.
-    if (!touches(header.from, last.to) || (b.firstDraft && b.mode === "writing")) continue;
-    if (b.firstDraft && b.mode === "review") decos.push(...reviewDecorations(state, b, b.firstDraft.text));
+    // A block showing a kept revision is locked: the cursor never enters it, so it always stays rendered.
+    if (!touches(header.from, last.to) || showsKept(b)) continue;
+    const previous = b.changes ? previousText(b) : null;
+    if (previous !== null) decos.push(...reviewDecorations(state, b, previous));
     // The header line becomes the toolbar; each line's `> ` is hidden. The cursor skips both.
     decos.push(Decoration.replace({ widget: new ToolbarWidget(b, host), block: true }).range(header.from, header.to));
     if (b.end === b.start) {
@@ -266,7 +282,7 @@ function build(state: EditorState, host: WritingBlockHost): BlockDecorations {
  * when only the comment below it changes, so the toolbar is kept in step from the note's text after every update,
  * and whenever Obsidian (re)draws a callout.
  */
-/** What each rendered callout last showed, so it's only redrawn when its mode or text changes. */
+/** What each rendered callout last showed, so it's only redrawn when what it shows changes. */
 const drawn = new WeakMap<HTMLElement, string>();
 
 function renderedToolbars(host: WritingBlockHost) {
@@ -306,17 +322,18 @@ function renderedToolbars(host: WritingBlockHost) {
           const block = blocks.find((b) => b.start === line) ?? blockAtLine(blocks, line);
           if (!block) continue;
           const current = callout.querySelector<HTMLElement>(":scope > .inkwell-wb-toolbar");
-          const key = `${block.start}:${block.mode}`;
-          const shown = `${key}\u0001${block.text}\u0001${block.firstDraft?.text ?? ""}`;
+          const key = toolbarPlace(block);
+          const shown = blockSignature(block);
           if (current?.dataset.block === key && drawn.get(callout) === shown) continue;
           drawn.set(callout, shown);
           drawBlockBody(callout, block);
           current?.remove();
           callout.addClass("inkwell-wb-has-toolbar");
           const sourcePath = sourcePathOf(this.view.state);
-          const bar = renderToolbar(callout, block, (mode) => switchInView(this.view, sourcePath, block.start, mode, host), {
+          const bar = renderToolbar(callout, block, (action) => reviseInView(this.view, sourcePath, block.start, action, host), {
             sourcePath,
             tools: host.tools,
+            app: host.app,
           });
           bar.dataset.block = key;
           callout.prepend(bar);
@@ -386,7 +403,7 @@ function leaveDown(view: EditorView): boolean {
 
 /**
  * Every edit the writer makes, checked against the block before it lands:
- * - one that would break a block's hidden header, or change the folded first draft by accident, is refused, with a
+ * - one that would break a block's hidden header, or change the folded revisions by accident, is refused, with a
  *   notice;
  * - one that removes a line's `> ` (a join, a whole selected paragraph) keeps every line of writing quoted;
  * - pasted or dropped lines get `> `, so they stay in the block;
@@ -396,16 +413,17 @@ const guardEdits = EditorState.transactionFilter.of((tr: Transaction) => {
   if (!tr.docChanged || !livePreview(tr.startState)) return tr;
   if (!(tr.isUserEvent("input") || tr.isUserEvent("delete") || tr.isUserEvent("move"))) return tr;
   const before = tr.startState.doc.toString();
-  const drafts = guardedDrafts(before);
+  const drafts = guardedRuns(before);
   const locked = lockedRanges(before);
   const sel = tr.startState.selection.main;
   let refusal: string | null = null;
   tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
     const insert = inserted.toString();
     if (refusal) return;
-    if (touchesLocked(locked, fromA, toA, insert)) refusal = "This block is showing its first draft. To revise it, pick another mode on its toolbar.";
-    else if (damagesFirstDraft(drafts, fromA, toA, sel.from, sel.to, insert)) {
-      refusal = "The first draft is kept below this block. Click it to open it if you want to edit it by hand.";
+    if (touchesLocked(locked, fromA, toA, insert)) {
+      refusal = "This block is showing a kept revision. To revise, pick the current revision on its toolbar.";
+    } else if (damagesRevisions(drafts, fromA, toA, sel.from, sel.to, insert)) {
+      refusal = "Revisions are kept below this block. Click them to open them if you want to edit them by hand.";
     } else if (breaksHeader(before, fromA, toA, insert)) refusal = "That would break the writing block. To remove it, select the whole block.";
   });
   if (refusal) {
@@ -433,8 +451,8 @@ const guardEdits = EditorState.transactionFilter.of((tr: Transaction) => {
 });
 
 /**
- * Keep the cursor where the writer can see it: out of locked blocks (Draft mode after review, so Obsidian keeps
- * showing them rendered), off a block's hidden header, and past its folded first draft.
+ * Keep the cursor where the writer can see it: out of locked blocks (showing a kept revision, so Obsidian keeps
+ * showing them rendered), off a block's hidden header, and past its folded revisions.
  */
 const keepCursorVisible = EditorState.transactionFilter.of((tr: Transaction) => {
   if (!tr.selection && !tr.docChanged) return tr;
@@ -498,13 +516,14 @@ function writingWatch(host: WritingBlockHost) {
 const SETTLE_MS = 2000;
 
 /**
- * Reports the words the writer adds to the note's blocks (spec word-log, "What counts as words written"). Only the
+ * Reports the words the writer adds to the note's blocks (spec word-log, "Words written in blocks"). Only the
  * writer's own edits in a focused editor count; the tally (src/writingblockwords.ts) keeps every other change out.
  */
 function wordWatch(host: WritingBlockHost) {
   return ViewPlugin.fromClass(
     class {
       private tally = new BlockWordTally();
+      private revisions = new RevisionHistory();
       private timer: number | null = null;
 
       constructor(readonly view: EditorView) {}
@@ -512,7 +531,10 @@ function wordWatch(host: WritingBlockHost) {
       update(u: ViewUpdate) {
         for (const tr of u.transactions) {
           if (!tr.docChanged) continue;
-          const counted = countsAsWriting(tr.annotation(Transaction.userEvent)) && this.view.hasFocus;
+          const event = tr.annotation(Transaction.userEvent);
+          const changes = JSON.stringify(tr.changes.toJSON());
+          if (event === REVISION_EDIT) this.revisions.kept(changes, JSON.stringify(tr.changes.invert(tr.startState.doc).toJSON()));
+          const counted = countsAsWriting(event) && !this.revisions.undoes(event, changes) && this.view.hasFocus;
           this.report(this.tally.edit(counted, sourcePathOf(tr.startState), () => tr.startState.doc.toString()));
         }
         if (u.focusChanged && !this.view.hasFocus) this.settle();

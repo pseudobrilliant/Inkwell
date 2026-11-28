@@ -7,7 +7,6 @@ import { addStarterDrills, newDrill } from "./drills";
 import { InboxView, INBOX_VIEW, isInboxFile, triageMenu } from "./inbox";
 import { exerciseBecameStory, isExercise } from "./became";
 import { StoryView, STORY_VIEW } from "./storyview";
-import { snapshotDraft } from "./revisions";
 import { promoteToLongForm } from "./promote";
 import { registerHomeBlocks } from "./homeblocks";
 import { registerContributionBlocks } from "./contribution";
@@ -122,7 +121,6 @@ export default class InkwellPlugin extends Plugin {
           return true;
         },
       });
-    storyCommand("snapshot-draft", "Snapshot draft (new revision)", (s) => snapshotDraft(this, s));
     storyCommand("promote-long-form", "Promote story to long form", (s) => promoteToLongForm(this, s));
     registerHomeBlocks(this);
     registerContributionBlocks(this);

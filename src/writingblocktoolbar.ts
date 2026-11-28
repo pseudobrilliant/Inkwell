@@ -1,20 +1,32 @@
 /**
- * The writing block's toolbar, and switching a block's mode from it (or from a command).
+ * The writing block's toolbar, and acting on a block's revisions from it (or from a command).
  * One toolbar is drawn in both places a block appears: the rendered callout's title, and the header line while
- * editing, so it looks the same in each. What it shows comes from the block type: a revision block's modes, or the
- * free-write block's label.
+ * editing, so it looks the same in each. What it shows comes from the block type: a revision block's selector,
+ * Show edits and revision icons, or the free-write block's label (spec writing-blocks, "The block's toolbar").
  *
  * Writing blocks don't depend on the rest of Inkwell (design decision 10). The host (Inkwell) passes in what it
- * wants done around a switch, such as stopping the writing timer, through `WritingBlockHost`.
+ * wants done around an action, such as stopping the writing timer, through `WritingBlockHost`.
  */
-import { Notice, type App, type Editor, type TFile } from "obsidian";
+import { Menu, Modal, Notice, setIcon, type App, type Editor, type TFile } from "obsidian";
 import type { EditorView } from "@codemirror/view";
-import { BLOCK_MODES, findBlocks, setMode, type BlockMode, type TextChange, type WritingBlock } from "./writingblocks";
-import { wordCountLabel } from "./writingblockwords";
+import {
+  blockSignature,
+  findBlocks,
+  localDay,
+  revisionLabel,
+  revisionMenu,
+  reviseBlock,
+  shownRevision,
+  toolbarControls,
+  type RevisionAction,
+  type TextChange,
+  type WritingBlock,
+} from "./writingblocks";
+import { REVISION_EDIT, wordCountLabel } from "./writingblockwords";
 
 /**
- * A control the host adds to a block's toolbar, drawn at the far right, after the modes (design decision 9). The tool decides for
- * itself whether to show anything for this block; the block code knows nothing about what it does.
+ * A control the host adds to a block's toolbar, drawn at the far right, after the revision controls. The tool decides
+ * for itself whether to show anything for this block; the block code knows nothing about what it does.
  */
 export interface BlockTool {
   id: string;
@@ -27,7 +39,7 @@ export interface BlockTool {
   update?(el: HTMLElement, ctx: { sourcePath: string; block: WritingBlock }): void;
 }
 
-/** The word count: the words in what the block shows, and the change since the first draft once reviewed. */
+/** The word count: the words in the revision shown, and the change since the revision before it. */
 export const wordCountTool: BlockTool = {
   id: "words",
   render(el, ctx) {
@@ -61,10 +73,12 @@ export interface ToolbarContext {
 }
 
 export interface WritingBlockHost {
-  /** Tools shown in every block's toolbar, at the far right after the modes. */
+  /** For the toolbar's prompts (renaming and deleting a revision). */
+  app: App;
+  /** Tools shown in every block's toolbar, at the far right after the revision controls. */
   tools: readonly BlockTool[];
-  /** Called when a block first leaves Draft mode and its first draft is saved, with the note's path and text after it. */
-  onFirstDraftSaved(note: { sourcePath: string; text: string }): void;
+  /** Called when a block keeps a revision ("New revision"), with the note's path and text after it. */
+  onRevisionKept(note: { sourcePath: string; text: string }): void;
   /**
    * Called when the writer starts or stops writing in a block: the cursor moves into or out of one in the focused
    * editor (Live Preview), or that editor closes. Called only when the answer changes, for each editor.
@@ -72,55 +86,163 @@ export interface WritingBlockHost {
   onWritingInBlock(writing: boolean): void;
   /**
    * Called with the net words the writer added to a note's blocks (negative when they cut), after they pause, leave
-   * the editor or close it. Only the writer's own edits count: never a mode switch, Inkwell's rewrites or sync.
+   * the editor or close it. Only the writer's own edits count: never a revision action, Inkwell's rewrites or sync.
    */
   onBlockWords(sourcePath: string, words: number): void;
 }
 
 export interface BlockType {
   id: string;
-  /** What the toolbar shows in place of modes, for a type that has none. */
   label: string;
-  modes: readonly { mode: BlockMode; label: string }[];
 }
 
-/** The revision block: write, review your changes, read the edited text. */
-export const REVISION_BLOCK: BlockType = {
-  id: "revision",
-  label: "Revision",
-  modes: BLOCK_MODES.map((mode) => ({ mode, label: mode === "writing" ? "Draft" : mode === "review" ? "Review" : "Edited" })),
-};
+/** The revision block: write, keep revisions, see what changed, go back. */
+export const REVISION_BLOCK: BlockType = { id: "revision", label: "Revision" };
 
-/** The free-write block, the default: just the box, with no modes. */
-export const FREEWRITE_BLOCK: BlockType = { id: "freewrite", label: "Free-write", modes: [] };
+/** The free-write block, the default: just the box, with no revisions. */
+export const FREEWRITE_BLOCK: BlockType = { id: "freewrite", label: "Free-write" };
 
 /** The type of a block, from its header (spec writing-blocks, "Block types and options"). */
 export function blockTypeOf(block: WritingBlock): BlockType {
   return block.type === "revision" ? REVISION_BLOCK : FREEWRITE_BLOCK;
 }
 
-/** Draw a block's toolbar into `container`: its modes, the current one marked, then the host's tools at the far right. */
-export function renderToolbar(container: HTMLElement, block: WritingBlock, onPick: (mode: BlockMode) => void, ctx: ToolbarContext): HTMLElement {
+/**
+ * A toolbar control: a tap on it never moves the editor's cursor (it's not a click in the writing) and never opens
+ * the Markdown of Obsidian's rendered callout.
+ */
+function control(el: HTMLElement, onTap: (e: MouseEvent) => void): void {
+  el.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  el.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onTap(e);
+  });
+}
+
+/** Asks for a kept revision's name. */
+class RenameModal extends Modal {
+  constructor(
+    app: App,
+    private label: string,
+    private name: string,
+    private onSave: (name: string) => void
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.titleEl.setText(`Rename ${this.label.split(" · ")[0]?.toLowerCase() ?? "revision"}`);
+    const input = this.contentEl.createEl("input", { type: "text", cls: "inkwell-wb-rename", value: this.name });
+    input.setAttr("placeholder", "No name");
+    const save = () => {
+      this.onSave(input.value);
+      this.close();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        save();
+      }
+    });
+    const buttons = this.contentEl.createDiv({ cls: "modal-button-container" });
+    buttons.createEl("button", { text: "Save", cls: "mod-cta" }).addEventListener("click", save);
+    buttons.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.close());
+    window.setTimeout(() => input.select(), 0);
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
+/** Asks the writer to confirm deleting a kept revision. */
+class DeleteModal extends Modal {
+  constructor(
+    app: App,
+    private label: string,
+    private onDelete: () => void
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.titleEl.setText(`Delete ${this.label.split(" · ")[0]?.toLowerCase() ?? "revision"}?`);
+    this.contentEl.createEl("p", { text: `${this.label}: its text is removed from this note.` });
+    const buttons = this.contentEl.createDiv({ cls: "modal-button-container" });
+    buttons.createEl("button", { text: "Delete", cls: "mod-warning" }).addEventListener("click", () => {
+      this.onDelete();
+      this.close();
+    });
+    buttons.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.close());
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
+/**
+ * Draw a block's toolbar into `container`: for a revision block, the selector, Show edits and (on a kept revision) the
+ * Restore, Rename and Delete icons; for a free-write block, its label. Then the host's tools at the far right.
+ */
+export function renderToolbar(
+  container: HTMLElement,
+  block: WritingBlock,
+  onAct: (action: RevisionAction) => void,
+  ctx: ToolbarContext & { app: App }
+): HTMLElement {
   const bar = container.createDiv({ cls: "inkwell-wb-toolbar" });
   bar.setAttr("role", "toolbar");
-  const type = blockTypeOf(block);
-  if (!type.modes.length) bar.createSpan({ cls: "inkwell-wb-type", text: type.label });
-  const modes = bar.createDiv({ cls: "inkwell-wb-modes" });
-  for (const { mode, label } of type.modes) {
-    const button = modes.createEl("button", { cls: "inkwell-wb-mode", text: label });
-    button.setAttr("aria-pressed", String(mode === block.mode));
-    if (mode === block.mode) button.addClass("is-active");
-    // Keep the editor's cursor where it is: a click on the toolbar is not a click in the writing,
-    // and on Obsidian's rendered callout, not a click that opens its Markdown.
-    button.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+  const controls = toolbarControls(block);
+  if (controls.selector === null) bar.createSpan({ cls: "inkwell-wb-type", text: blockTypeOf(block).label });
+  else {
+    const group = bar.createDiv({ cls: "inkwell-wb-revisions" });
+    const selector = group.createEl("button", { cls: "inkwell-wb-selector", attr: { "aria-label": "Revisions", "aria-haspopup": "menu" } });
+    selector.createSpan({ text: controls.selector });
+    setIcon(selector.createSpan({ cls: "inkwell-wb-chevron" }), "chevron-down");
+    control(selector, (e) => {
+      const menu = new Menu();
+      for (const item of revisionMenu(block)) {
+        menu.addItem((i) =>
+          i
+            .setTitle(item.label)
+            .setChecked(item.shown)
+            .onClick(() => {
+              if (!item.shown) onAct({ kind: "show", index: item.index });
+            })
+        );
+      }
+      menu.addSeparator();
+      menu.addItem((i) => i.setTitle("New revision").setIcon("copy-plus").onClick(() => onAct({ kind: "new" })));
+      menu.showAtMouseEvent(e);
     });
-    button.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (mode !== block.mode) onPick(mode);
-    });
+    if (controls.changes) {
+      // Named for what a tap does next: show the edits on clean text, or hide them again.
+      const changes = group.createEl("button", { cls: "inkwell-wb-changes" });
+      setIcon(changes.createSpan({ cls: "inkwell-wb-changes-icon" }), block.changes ? "eye-off" : "eye");
+      changes.createSpan({ text: block.changes ? "Hide edits" : "Show edits" });
+      changes.setAttr("aria-pressed", String(block.changes));
+      changes.setAttr("aria-label", block.changes ? "Hide what changed since the revision before" : "Show what changed since the revision before");
+      if (block.changes) changes.addClass("is-active");
+      control(changes, () => onAct({ kind: "changes", on: !block.changes }));
+    }
+    const shown = shownRevision(block);
+    if (controls.icons && shown && block.shows !== "current") {
+      const index = block.shows;
+      const label = revisionLabel(shown);
+      const icon = (name: string, aria: string, onTap: () => void) => {
+        const b = group.createEl("button", { cls: "clickable-icon inkwell-wb-icon", attr: { "aria-label": aria } });
+        setIcon(b, name);
+        control(b, onTap);
+      };
+      icon("rotate-ccw", "Restore this revision", () => onAct({ kind: "restore", index }));
+      icon("pencil", "Rename this revision", () => new RenameModal(ctx.app, label, shown.name, (name) => onAct({ kind: "rename", index, name })).open());
+      icon("trash-2", "Delete this revision", () => new DeleteModal(ctx.app, label, () => onAct({ kind: "delete", index })).open());
+    }
   }
   const { sourcePath } = ctx;
   if (sourcePath !== null && ctx.tools.length) {
@@ -134,58 +256,82 @@ export function renderToolbar(container: HTMLElement, block: WritingBlock, onPic
   return bar;
 }
 
-/** The change for switching the block that starts at `line`, with any refusal shown as a notice. */
-function modeChange(text: string, line: number, mode: BlockMode, host: WritingBlockHost): { change: TextChange; firstSave: boolean } | null {
+interface ActionChange {
+  change: TextChange;
+  message?: string;
+  /** A revision is being kept ("New revision"). */
+  kept: boolean;
+}
+
+/** The change an action makes to the block that starts at `line`, with any refusal shown as a notice. */
+function actionChange(text: string, line: number, action: RevisionAction): ActionChange | null {
   const block = findBlocks(text).find((b) => b.start === line);
   if (!block) return null;
-  const r = setMode(text, block, mode);
+  const r = reviseBlock(text, block, action, localDay());
   if ("refused" in r) {
     new Notice(r.refused);
     return null;
   }
   if ("unchanged" in r) return null;
-  return { change: r.change, firstSave: !block.firstDraft };
+  return { change: r.change, message: r.message, kept: action.kind === "new" };
 }
 
-/** Switch a block in an open editor (Live Preview or source mode). One transaction, so undo reverses it. */
-export function switchInView(view: EditorView, sourcePath: string | null, line: number, mode: BlockMode, host: WritingBlockHost): void {
-  const r = modeChange(view.state.doc.toString(), line, mode, host);
-  if (!r) return;
-  view.dispatch({ changes: r.change, userEvent: "inkwell.block-mode" });
-  if (r.firstSave && sourcePath !== null) host.onFirstDraftSaved({ sourcePath, text: view.state.doc.toString() });
+function done(r: ActionChange, sourcePath: string | null, text: () => string, host: WritingBlockHost): void {
+  if (r.message) new Notice(r.message);
+  if (r.kept && sourcePath !== null) host.onRevisionKept({ sourcePath, text: text() });
 }
 
-/** Switch a block through Obsidian's editor (commands). */
-export function switchInEditor(editor: Editor, sourcePath: string | null, line: number, mode: BlockMode, host: WritingBlockHost): void {
-  const r = modeChange(editor.getValue(), line, mode, host);
+/** Act on a block in an open editor (Live Preview or source mode). One transaction, so undo reverses it. */
+export function reviseInView(view: EditorView, sourcePath: string | null, line: number, action: RevisionAction, host: WritingBlockHost): void {
+  const r = actionChange(view.state.doc.toString(), line, action);
   if (!r) return;
-  editor.replaceRange(r.change.insert, editor.offsetToPos(r.change.from), editor.offsetToPos(r.change.to));
-  if (r.firstSave && sourcePath !== null) host.onFirstDraftSaved({ sourcePath, text: editor.getValue() });
+  view.dispatch({ changes: r.change, userEvent: REVISION_EDIT });
+  done(r, sourcePath, () => view.state.doc.toString(), host);
 }
 
 /**
- * Switch a block in a note that isn't open for editing (reading view). The block is found again at `line`, and
- * only switched if its writing is still `expected`, so a note that changed meanwhile is never rewritten blindly.
+ * Act on a block through Obsidian's editor (commands). Restore isn't offered here: it changes the writing, and only a
+ * transaction Inkwell marks itself is sure to stay out of the word log.
  */
-export async function switchInFile(app: App, file: TFile, line: number, expected: string, mode: BlockMode, host: WritingBlockHost): Promise<boolean> {
-  let firstSave = false;
-  let after = "";
+export function reviseInEditor(editor: Editor, sourcePath: string | null, line: number, action: RevisionAction, host: WritingBlockHost): void {
+  if (action.kind === "restore") return;
+  const r = actionChange(editor.getValue(), line, action);
+  if (!r) return;
+  editor.replaceRange(r.change.insert, editor.offsetToPos(r.change.from), editor.offsetToPos(r.change.to));
+  done(r, sourcePath, () => editor.getValue(), host);
+}
+
+/**
+ * Act on a block in a note that isn't open for editing (reading view, the story panel). The block is found again at
+ * `line`, and only changed if it still shows and keeps what `expected` did, so a note that changed meanwhile is never
+ * rewritten blindly. Returns the note's text after the change, or null if nothing changed.
+ */
+export async function reviseInFile(
+  app: App,
+  file: TFile,
+  line: number,
+  expected: WritingBlock,
+  action: RevisionAction,
+  host: WritingBlockHost
+): Promise<string | null> {
+  let applied: ActionChange | null = null;
+  let after: string | null = null;
   let moved = false;
-  let done = false;
   await app.vault.process(file, (text) => {
     const block = findBlocks(text).find((b) => b.start === line);
-    if (!block || block.text !== expected) {
+    if (!block || blockSignature(block) !== blockSignature(expected)) {
       moved = true;
       return text;
     }
-    const r = modeChange(text, line, mode, host);
-    if (!r) return text;
-    firstSave = r.firstSave;
-    done = true;
-    after = text.slice(0, r.change.from) + r.change.insert + text.slice(r.change.to);
+    applied = actionChange(text, line, action);
+    if (!applied) return text;
+    const { change } = applied;
+    after = text.slice(0, change.from) + change.insert + text.slice(change.to);
     return after;
   });
   if (moved) new Notice("This block changed since it was shown. Try again.");
-  if (firstSave) host.onFirstDraftSaved({ sourcePath: file.path, text: after });
-  return done;
+  const r: ActionChange | null = applied;
+  const text = after;
+  if (r && text !== null) done(r, file.path, () => text, host);
+  return text;
 }

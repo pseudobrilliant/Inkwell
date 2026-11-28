@@ -4,7 +4,7 @@ import { TIMER_STORAGE_KEY, WritingTimer } from "../src/timer";
 import { openTodaysJournal } from "../src/journal";
 import * as T from "../src/timerstate";
 import { findBlocks } from "../src/writingblocks";
-import { switchInFile, type WritingBlockHost } from "../src/writingblocktoolbar";
+import { reviseInFile, type WritingBlockHost } from "../src/writingblocktoolbar";
 import { FakeApp, fakePlugin } from "./helpers/fake-app";
 
 const MIN = 60_000;
@@ -15,7 +15,8 @@ const OTHER = "01 - Practice/Exercises/Writing/Sun.md";
 const draftBlock = (words: string) => `> [!writing|revision timer]\n> ${words}`;
 const freewriteBlock = (words: string) => `> [!writing|timer]\n> ${words}`;
 const CHAR = "02 - Stories/Tide/Mara.md";
-const reviewedBlock = (words: string, mode = "review") => `${draftBlock(words)}\n\n%% writing-block first-draft ${mode}\n${words}\n%%`;
+const reviewedBlock = (words: string, shows = "current") =>
+  `${draftBlock(words)}\n\n%% writing-block shows ${shows} %%\n%% writing-block revision 1 2026-11-12\n${words}\n%%`;
 const exercise = (body: string, writingMin = 5) => `---\ntype: exercise\nminutes: 10\nwriting_min: ${writingMin}\n---\n## Work\n\n${body}\n`;
 
 /** A timer for `path` that has run `ms`, stored on the device as a reload would find it. */
@@ -29,7 +30,7 @@ function timerState(app: FakeApp): T.TimerState | null {
   return T.isTimerState(v) ? v : null;
 }
 
-describe("the writing timer and a block's first review", () => {
+describe("the writing timer and a block's first revision", () => {
   beforeEach(() => {
     vi.stubGlobal("window", { setInterval: () => 0 });
     vi.spyOn(Date, "now").mockReturnValue(t0 + 20 * MIN);
@@ -40,31 +41,42 @@ describe("the writing timer and a block's first review", () => {
     vi.restoreAllMocks();
   });
 
-  it("first review stops the timer and logs its minutes", async () => {
+  it("the first revision stops the timer and logs its minutes", async () => {
     const app = new FakeApp().seed({ [EX]: exercise(draftBlock("Rain on the roof.")) });
     stored(app, EX, 12 * MIN + 10_000);
     const timer = new WritingTimer(fakePlugin(app));
-    await timer.blockReviewed(EX, exercise(reviewedBlock("Rain on the roof.")));
+    await timer.revisionKept(EX, exercise(reviewedBlock("Rain on the roof.")));
     expect(app.fmOfPath(EX)?.writing_min).toBe(17);
     expect(Notice.messages).toContain("Logged 12 minutes to Rain.");
-    expect(timerState(app)).toBeNull();
+    // The next pass gets a fresh timer, with no goal: the goal was for the first draft.
+    expect(timerState(app)).toMatchObject({ path: EX, phase: "armed", goalMin: 0, elapsedMs: 0 });
   });
 
-  it("first review re-arms when another block is still in draft", async () => {
+  it("every new revision logs its pass", async () => {
+    const two = `${reviewedBlock("Rain on the roof.")}\n%% writing-block revision 2 2026-11-20\nRain, again.\n%%`;
+    const app = new FakeApp().seed({ [EX]: exercise(reviewedBlock("Rain on the roof.")) });
+    stored(app, EX, 6 * MIN);
+    const timer = new WritingTimer(fakePlugin(app));
+    await timer.revisionKept(EX, exercise(two));
+    expect(app.fmOfPath(EX)?.writing_min).toBe(11);
+    expect(timerState(app)).toMatchObject({ path: EX, phase: "armed", goalMin: 0, elapsedMs: 0 });
+  });
+
+  it("the first revision re-arms when another block is still being drafted", async () => {
     const app = new FakeApp().seed({ [EX]: exercise(`${draftBlock("One.")}\n\n${draftBlock("Two.")}`) });
     stored(app, EX, 4 * MIN);
     const timer = new WritingTimer(fakePlugin(app));
-    await timer.blockReviewed(EX, exercise(`${reviewedBlock("One.")}\n\n${draftBlock("Two.")}`));
+    await timer.revisionKept(EX, exercise(`${reviewedBlock("One.")}\n\n${draftBlock("Two.")}`));
     expect(app.fmOfPath(EX)?.writing_min).toBe(9);
     const s = timerState(app);
     expect(s).toMatchObject({ path: EX, phase: "armed", goalMin: 10, elapsedMs: 0 });
   });
 
-  it("first review re-arms with no goal when only free-write is left", async () => {
+  it("after the first revision, the next pass has no goal", async () => {
     const app = new FakeApp().seed({ [EX]: exercise(`${draftBlock("One.")}\n\n## Reflection\n${freewriteBlock("Slow.")}`) });
     stored(app, EX, 4 * MIN);
     const timer = new WritingTimer(fakePlugin(app));
-    await timer.blockReviewed(EX, exercise(`${reviewedBlock("One.")}\n\n## Reflection\n${freewriteBlock("Slow.")}`));
+    await timer.revisionKept(EX, exercise(`${reviewedBlock("One.")}\n\n## Reflection\n${freewriteBlock("Slow.")}`));
     expect(app.fmOfPath(EX)?.writing_min).toBe(9);
     expect(timerState(app)).toMatchObject({ path: EX, phase: "armed", goalMin: 0, elapsedMs: 0 });
   });
@@ -96,35 +108,36 @@ describe("the writing timer and a block's first review", () => {
     expect(timerState(plugin.app)?.path).toMatch(/^01 - Practice\/Journal\//);
   });
 
-  it("switching a reviewed block's mode leaves the timer alone", async () => {
+  it("showing a revision or its edits leaves the timer alone", async () => {
     const app = new FakeApp().seed({ [EX]: exercise(`${reviewedBlock("One.")}\n\n${draftBlock("Two.")}`) });
     app.saveLocalStorage(TIMER_STORAGE_KEY, T.armed(EX, 10));
     const timer = new WritingTimer(fakePlugin(app));
-    const reviewed: string[] = [];
+    const firsts: string[] = [];
     const host: WritingBlockHost = {
+      app: app as never,
       tools: [timer.tool],
       onWritingInBlock: () => undefined,
       onBlockWords: () => undefined,
-      onFirstDraftSaved: ({ sourcePath, text }) => {
-        reviewed.push(sourcePath);
-        void timer.blockReviewed(sourcePath, text);
+      onRevisionKept: ({ sourcePath, text }) => {
+        firsts.push(sourcePath);
+        void timer.revisionKept(sourcePath, text);
       },
     };
-    for (const mode of ["edited", "writing", "review"] as const) {
+    for (const action of [{ kind: "show", index: 0 }, { kind: "changes", on: true }, { kind: "show", index: "current" }] as const) {
       const [first] = findBlocks(app.textOf(EX) ?? "");
-      expect(await switchInFile(app as never, app.file(EX), first!.start, first!.text, mode, host)).toBe(true);
+      expect(await reviseInFile(app as never, app.file(EX), first!.start, first!, action, host)).not.toBeNull();
     }
-    expect(reviewed).toEqual([]);
+    expect(firsts).toEqual([]);
     expect(timerState(app)).toEqual(T.armed(EX, 10));
     expect(app.fmOfPath(EX)?.writing_min).toBe(5);
   });
 
-  it("reviewing in another note leaves the timer alone", async () => {
+  it("a revision in another note leaves the timer alone", async () => {
     const app = new FakeApp().seed({ [EX]: exercise(draftBlock("Rain.")), [OTHER]: exercise(draftBlock("Sun.")) });
     stored(app, EX, 3 * MIN);
     const before = timerState(app);
     const timer = new WritingTimer(fakePlugin(app));
-    await timer.blockReviewed(OTHER, exercise(reviewedBlock("Sun.")));
+    await timer.revisionKept(OTHER, exercise(reviewedBlock("Sun.")));
     expect(timerState(app)).toEqual(before);
     expect(app.fmOfPath(EX)?.writing_min).toBe(5);
     expect(app.fmOfPath(OTHER)?.writing_min).toBe(5);

@@ -102,6 +102,21 @@ describe("your contribution", () => {
     expect((await plugin.words.goals()).today).toEqual({ words: 350, goal: 300, share: 1, met: true });
   });
 
+  it("counts the revisions kept in story drafts in the period", async () => {
+    const old = moment().subtract(2, "years").format(DAY);
+    const kept = (dates: string[]) =>
+      "> [!writing|revision]\n> Now.\n\n%% writing-block shows current %%\n" +
+      dates.map((d, i) => `%% writing-block revision ${i + 1} ${d}\nThen ${i}.\n%%`).join("\n");
+    const plugin = vaultWithLog([], {
+      [DRAFT]: `---\ntype: draft\n---\n${kept([old, TODAY, TODAY])}\n`,
+      // A promoted story's archived draft, and an exercise's block, aren't story revisions.
+      "03 - Projects/Tide/Archive/Tide - Draft.md": `---\ntype: draft\n---\n${kept([TODAY])}\n`,
+      [EXERCISE]: `---\ntype: exercise\n---\n${kept([TODAY])}\n`,
+    });
+    expect((await contribution(plugin, "month")).stories.revisions).toBe(2);
+    expect((await contribution(plugin, "all")).stories.revisions).toBe(3);
+  });
+
   it("a story's words this week count only its draft", async () => {
     const plugin = vaultWithLog([
       { date: TODAY, path: DRAFT, words: 400 },

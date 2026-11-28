@@ -4,23 +4,24 @@
  */
 import type { App, TFile } from "obsidian";
 import type InkwellPlugin from "./main";
-import { blockAtLine, findBlocks, REVISION, wrapBody, type BlockMode } from "./writingblocks";
-import { switchInEditor, wordCountTool, type WritingBlockHost } from "./writingblocktoolbar";
+import { blockAtLine, findBlocks, previousRevision, REVISION, wrapBody, type RevisionAction, type WritingBlock } from "./writingblocks";
+import { reviseInEditor, wordCountTool, type WritingBlockHost } from "./writingblocktoolbar";
 import { newWritingBlock, writingBlockEditor } from "./writingblockeditor";
 import { registerWritingBlockView } from "./writingblockview";
 import { TypewriterMode } from "./integrations/typewriter-mode";
 
 /**
  * Typewriter Mode, if installed, is on only while the writer is writing in a block.
- * The toolbar's tools are the word count, then the writing timer; a block's first review stops the timer (spec writing-timer).
+ * The toolbar's tools are the word count, then the writing timer; each revision a block keeps stops and logs the timer (spec writing-timer).
  * Words the writer types in blocks go to Inkwell's word log (spec word-log).
  */
-function blockHost(plugin: InkwellPlugin): WritingBlockHost {
+export function blockHost(plugin: InkwellPlugin): WritingBlockHost {
   const typewriter = new TypewriterMode(plugin.app);
   return {
+    app: plugin.app,
     tools: [wordCountTool, plugin.timer.tool],
     onWritingInBlock: (writing) => typewriter.writingInBlock(writing),
-    onFirstDraftSaved: ({ sourcePath, text }) => void plugin.timer.blockReviewed(sourcePath, text),
+    onRevisionKept: ({ sourcePath, text }) => void plugin.timer.revisionKept(sourcePath, text),
     onBlockWords: (sourcePath, words) => plugin.words.add(sourcePath, words),
   };
 }
@@ -46,10 +47,12 @@ export async function putInWritingBlock(app: App, file: TFile): Promise<boolean>
   return changed;
 }
 
-const MODE_COMMANDS: { mode: BlockMode; id: string; name: string }[] = [
-  { mode: "writing", id: "block-draft-mode", name: "Draft mode" },
-  { mode: "review", id: "block-review-mode", name: "Review mode" },
-  { mode: "edited", id: "block-edited-mode", name: "Edited mode" },
+/** The revision commands, each offered only with the cursor in a revision block it can act on (spec writing-blocks). */
+const REVISION_COMMANDS: { id: string; name: string; action: (b: WritingBlock) => RevisionAction | null }[] = [
+  { id: "block-new-revision", name: "New revision", action: () => ({ kind: "new" }) },
+  { id: "block-toggle-edits", name: "Show or hide edits", action: (b) => (previousRevision(b) ? { kind: "changes", on: !b.changes } : null) },
+  { id: "block-previous-revision", name: "Show previous revision", action: (b) => (b.shows === 0 || !b.revisions.length ? null : { kind: "step", by: -1 }) },
+  { id: "block-next-revision", name: "Show next revision", action: (b) => (b.shows === "current" ? null : { kind: "step", by: 1 }) },
 ];
 
 export function registerWritingBlocks(plugin: InkwellPlugin): void {
@@ -59,14 +62,15 @@ export function registerWritingBlocks(plugin: InkwellPlugin): void {
 
   plugin.addCommand({ id: "new-writing-block", name: "New writing block", editorCallback: (editor) => newWritingBlock(editor) });
   plugin.addCommand({ id: "new-revision-block", name: "New revision block", editorCallback: (editor) => newWritingBlock(editor, REVISION) });
-  for (const { mode, id, name } of MODE_COMMANDS) {
+  for (const { id, name, action } of REVISION_COMMANDS) {
     plugin.addCommand({
       id,
       name,
       editorCheckCallback: (checking, editor, info) => {
         const block = blockAtLine(findBlocks(editor.getValue()), editor.getCursor().line);
-        if (!block || block.type !== "revision" || block.mode === mode) return false;
-        if (!checking) switchInEditor(editor, info.file?.path ?? null, block.start, mode, host);
+        const act = block?.type === "revision" ? action(block) : null;
+        if (!block || !act) return false;
+        if (!checking) reviseInEditor(editor, info.file?.path ?? null, block.start, act, host);
         return true;
       },
     });
@@ -76,10 +80,10 @@ export function registerWritingBlocks(plugin: InkwellPlugin): void {
       menu.addItem((i) => i.setTitle("New writing block").setIcon("pencil-line").onClick(() => newWritingBlock(editor)));
       menu.addItem((i) => i.setTitle("New revision block").setIcon("file-diff").onClick(() => newWritingBlock(editor, REVISION)));
       const block = blockAtLine(findBlocks(editor.getValue()), editor.getCursor().line);
-      if (!block || block.type !== "revision") return;
-      for (const { mode, name } of MODE_COMMANDS) {
-        if (mode !== block.mode) menu.addItem((i) => i.setTitle(name).onClick(() => switchInEditor(editor, info.file?.path ?? null, block.start, mode, host)));
-      }
+      if (block?.type !== "revision") return;
+      menu.addItem((i) =>
+        i.setTitle("New revision").setIcon("copy-plus").onClick(() => reviseInEditor(editor, info.file?.path ?? null, block.start, { kind: "new" }, host))
+      );
     })
   );
 }

@@ -59,7 +59,9 @@ describe("countWords", () => {
     const title = "Five words in this title";
     const current = "One two three four five six seven eight nine ten.";
     const first = "Twelve words that were the first draft and are kept below it.";
-    expect(countWords(`> [!writing] ${title}\n> ${current}\n\n%% writing-block first-draft review\n${first}\n%%`)).toBe(10);
+    const second = "Eight words kept as the second revision here.";
+    const kept = `%% writing-block shows current changes %%\n%% writing-block revision 1 2026-11-12\n${first}\n%%\n%% writing-block revision 2 2026-11-20 Named\n${second}\n%%`;
+    expect(countWords(`> [!writing|revision] ${title}\n> ${current}\n\n${kept}`)).toBe(10);
   });
 
   it("counts tab-indented lines like any prose", () => {

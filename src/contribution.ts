@@ -10,6 +10,7 @@
  */
 import { Keymap, moment, normalizePath, setIcon, TFile } from "obsidian";
 import { fmDay, fmOf, fmStr } from "./util";
+import { findBlocks } from "./writingblocks";
 
 export { fmDay } from "./util";
 import type InkwellPlugin from "./main";
@@ -170,6 +171,19 @@ export interface Contribution {
   words: number;
 }
 
+/**
+ * Revisions kept in story drafts on days `inRange` accepts: the dated kept revisions of each draft's revision blocks.
+ * Drafts in an `Archive` folder (promoted stories, older snapshots) aren't counted, so nothing counts twice.
+ */
+async function revisionsKept(plugin: InkwellPlugin, notes: Note[], inRange: (day: string) => boolean): Promise<number> {
+  let count = 0;
+  for (const x of notes) {
+    if (x.type !== "draft" || x.file.path.split("/").includes("Archive")) continue;
+    for (const b of findBlocks(await plugin.app.vault.cachedRead(x.file))) count += b.revisions.filter((r) => inRange(r.date)).length;
+  }
+  return count;
+}
+
 function periodStart(plugin: InkwellPlugin, p: Period): string {
   if (p === "week") return plugin.words.weekStart();
   if (p === "month") return moment().startOf("month").format(DAY);
@@ -212,7 +226,7 @@ export async function contribution(plugin: InkwellPlugin, period: Period): Promi
     stories: {
       started: stories.length,
       fromPractice: stories.filter((x) => !!x.fm.from).length,
-      revisions: notes.filter((x) => inRange(fmDay(x.fm.snapshot))).length,
+      revisions: await revisionsKept(plugin, notes, inRange),
       words: await words.words(m.stories, from, to),
     },
     projects: {

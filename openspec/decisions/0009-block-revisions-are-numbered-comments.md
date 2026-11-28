@@ -1,8 +1,8 @@
 # 0009. Block revisions are numbered comments below the block
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-11-28
-- **Specs:** writing-blocks, writing-timer
+- **Specs:** writing-blocks, writing-timer, word-log
 - **Supersedes:** [0006](0006-writing-block-first-draft-in-a-comment.md)
 
 ## Context
