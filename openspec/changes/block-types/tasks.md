@@ -33,7 +33,7 @@
   - free-writing in a character note with `timer` (no frontmatter change)
   - "New writing block" and "New revision block"
   - an older reviewed `[!writing]` block still in Review
-  - the journal's Journal Notes block showing "Free-write", and its timer at the top of the note
+  - the journal's Journal Notes block showing "Free-write", and its timer in the block's toolbar
   - the toolbar in light and dark themes
 
 ## Workflow follow-up
