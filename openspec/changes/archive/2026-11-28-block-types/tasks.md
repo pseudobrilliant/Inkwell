@@ -28,7 +28,7 @@
 
 - [x] 6.1 Update the Purpose sections of `openspec/specs/writing-blocks/spec.md` (the free-write block is the default, and review belongs to revision blocks) and `openspec/specs/writing-timer/spec.md` (timed blocks in any note, no journal goal). Update the README: Writing blocks (free-write and revision, the `timer` option, "New revision block", updating your own templates), Practice (the timer, no journal goal), and the settings list. Update CLAUDE.md: the writing blocks section, the writing timer, Practice's tools, Movement (the revision blocks that are made), and the data model note on templates. Delete `openspec/ideas/writing-block-types.md` and its row in `openspec/ideas/README.md`. Verify `npm run spec` passes.
 - [x] 6.2 Run `npm run check` and verify it passes with zero lint errors.
-- [ ] 6.3 Run `npm run deploy:test` and check by hand on desktop and a phone:
+- [x] 6.3 Run `npm run deploy:test` and check by hand on desktop and a phone:
   - a new exercise: Work's Draft, Review and Edited, Reflection's "Free-write" toolbar, one timer across both, and the first review re-arming with no goal
   - free-writing in a character note with `timer` (no frontmatter change)
   - "New writing block" and "New revision block"
