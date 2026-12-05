@@ -23,7 +23,7 @@
 
 - [x] 5.1 Update the README: "Prompt from a resource" under Feeding the well, the Prompts section of a resource note, and that an exercise from such a prompt links its resource (Practice). Update CLAUDE.md: Capture's tools and "Resources feed Practice", the Practice tools, the data model's `prompt` row (`resource` link) and `exercise` row, and the resource template description (Source, sections, Try This, Prompts). In `openspec/ideas/README.md`, change the "None right now" line to say the last idea (`prompt-from-resource`) became this change, and that its option 2 (captures remember `from:`) can come back as an idea of its own. Verify `npm run spec` passes.
 - [x] 5.2 Set every scenario's `Test:` line in the change's spec to the test that covers it; the only one left `none yet` is "The resource shows a prompt made from it" (Bases, checked by hand in 5.3). Run `npm run check` and verify it passes with zero lint errors.
-- [ ] 5.3 Run `npm run deploy:test` and check by hand, on desktop and on a phone: Prompt from a resource from an open resource and from the pick, the filled-in text, the new prompt in Random prompt and Prompt of the day, an exercise from it linking both prompt and resource, and the resource's Prompts table (it lists the prompt made from it and no other prompt).
+- [x] 5.3 Run `npm run deploy:test` and check by hand, on desktop and on a phone: Prompt from a resource from an open resource and from the pick, the filled-in text, the new prompt in Random prompt and Prompt of the day, an exercise from it linking both prompt and resource, and the resource's Prompts table (it lists the prompt made from it and no other prompt).
 
 ## Workflow follow-up
 
