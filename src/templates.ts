@@ -261,6 +261,21 @@ tags:
 {{sections}}## Try This
 %% An exercise this gives you. Exercise from a resource uses it as the prompt. %%
 
+## Prompts
+%% Prompts made from this resource with "Prompt from a resource". %%
+\`\`\`base
+filters:
+  and:
+    - type == "prompt"
+    - resource == this
+views:
+  - type: table
+    name: Prompts
+    order:
+      - file.name
+      - used
+      - last_used
+\`\`\`
 `,
 };
 
