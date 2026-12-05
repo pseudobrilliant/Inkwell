@@ -21,17 +21,21 @@ import {
   touchesLocked,
   diffSegments,
   plainParagraphs,
+  previousText,
   reviewParagraphs,
   type DiffSegment,
-  damagesFirstDraft,
-  guardedDrafts,
+  damagesRevisions,
+  guardedRuns,
   widenJoin,
   breaksHeader,
   cursorStop,
   keepApart,
   leaveAtEnd,
-  setMode,
+  reviseBlock,
+  revisionMenu,
+  shownText,
   tabbedRunAt,
+  toolbarControls,
   unwrapBlocks,
   wrapLines,
   blockHeader,
@@ -40,14 +44,32 @@ import {
   wrapBody,
   FREEWRITE,
   REVISION,
-  type BlockMode,
   type KeyEdit,
+  type RevisionAction,
 } from "../src/writingblocks";
-import { blockTypeOf, FREEWRITE_BLOCK, REVISION_BLOCK } from "../src/writingblocktoolbar";
+import { blockTypeOf, FREEWRITE_BLOCK, REVISION_BLOCK, reviseInFile, type WritingBlockHost } from "../src/writingblocktoolbar";
 import { BUILTIN_TEMPLATES, render } from "../src/templates";
-import { BlockWordTally, blockWords, countsAsWriting, wordCountLabel } from "../src/writingblockwords";
+import { BlockWordTally, blockWords, countsAsWriting, RevisionHistory, wordCountLabel } from "../src/writingblockwords";
+import { FakeApp } from "./helpers/fake-app";
 
-const reviewed = (mode = "review") =>
+/** A kept revision, as [number, date, name, text]. */
+type Kept = [number, string, string, string];
+
+/** A block with kept revisions below it (ADR 0009), oldest first, and a shows line. */
+const withKept = (now: string, kept: Kept[], shows = "current", header = "> [!writing|revision]") =>
+  [
+    header,
+    ...now.split("\n").map((l) => (l ? `> ${l}` : ">")),
+    "",
+    `%% writing-block shows ${shows} %%`,
+    ...kept.flatMap(([n, date, name, text]) => [[`%% writing-block revision ${n}`, date, name].filter(Boolean).join(" "), text, "%%"]),
+  ].join("\n");
+
+/** The usual block: "I have come back before.", with "I have been here before." kept as revision 1. */
+const reviewed = (shows = "current") => withKept("I have come back before.", [[1, "2026-11-12", "", "I have been here before."]], shows, "> [!writing] Opening");
+
+/** A block revised before revisions existed: an older first-draft comment. */
+const legacy = (mode = "review") =>
   ["> [!writing] Opening", "> I have come back before.", "", `%% writing-block first-draft ${mode}`, "I have been here before.", "%%"].join("\n");
 
 describe("finding writing blocks", () => {
@@ -57,34 +79,61 @@ describe("finding writing blocks", () => {
     expect(b).toMatchObject({ start: 1, end: 2, title: "Opening", text: "The chapel door had never had a lock." });
   });
 
-  it("finds two blocks, each with its own mode", () => {
-    const blocks = findBlocks(`${reviewed("edited")}\n\nBetween them.\n\n> [!writing]\n> Second block.`);
-    expect(blocks.map((b) => [b.text, b.mode])).toEqual([
-      ["I have come back before.", "edited"],
-      ["Second block.", "writing"],
+  it("finds two blocks, each with what it shows", () => {
+    const blocks = findBlocks(`${reviewed("1")}\n\nBetween them.\n\n> [!writing|revision]\n> Second block.`);
+    expect(blocks.map((b) => [b.text, b.shows])).toEqual([
+      ["I have come back before.", 0],
+      ["Second block.", "current"],
     ]);
   });
 
-  it("a block with no comment is in Draft mode", () => {
-    const [b] = findBlocks("> [!writing]\n> Just written.");
-    expect(b?.mode).toBe("writing");
-    expect(b?.firstDraft).toBeNull();
+  it("a revision block with nothing kept is revision 1", () => {
+    const [b] = findBlocks("> [!writing|revision]\n> Just written.");
+    expect(b).toMatchObject({ type: "revision", revisions: [], shows: "current", changes: false, current: 1, run: null });
+    expect(drafting(b!)).toBe(true);
   });
 
-  it("a missing or unreadable comment means never reviewed", () => {
+  it("missing comments mean nothing is kept", () => {
     const noBlank = reviewed().replace("\n\n%%", "\n%%");
-    const wrongOpening = reviewed().replace("first-draft review", "first draft review");
+    const wrongOpening = reviewed().replace("writing-block revision 1", "writing-block revisio 1").replace("writing-block shows current %%", "x");
     const unclosed = reviewed().replace(/\n%%$/, "");
-    for (const text of [noBlank, wrongOpening, unclosed]) {
+    const deleted = "> [!writing|revision]\n> I have come back before.\n";
+    for (const text of [noBlank, wrongOpening, unclosed, deleted]) {
       const [b] = findBlocks(text);
-      expect(b?.firstDraft).toBeNull();
-      expect(b?.mode).toBe("writing");
+      expect(b?.revisions).toEqual([]);
+      expect(b?.shows).toBe("current");
+      expect(writingAt(text, text.indexOf("come back"))).toBe(true);
     }
   });
 
-  it("reads the first draft and mode from the comment below the block", () => {
-    const [b] = findBlocks(reviewed());
-    expect(b?.firstDraft).toEqual({ start: 3, end: 5, mode: "review", text: "I have been here before." });
+  it("reads a block's kept revisions and what it shows", () => {
+    const text = withKept("I have come back, and the door is open.", [
+      [1, "2026-11-12", "", "I have been here before."],
+      [2, "2026-11-20", "Tighter ending", "I have come back before."],
+    ]);
+    const [b] = findBlocks(text);
+    expect(b).toMatchObject({ current: 3, shows: "current", changes: false, legacy: false, run: { start: 3, end: 9 } });
+    expect(b?.revisions).toEqual([
+      { number: 1, date: "2026-11-12", name: "", text: "I have been here before.", start: 4, end: 6 },
+      { number: 2, date: "2026-11-20", name: "Tighter ending", text: "I have come back before.", start: 7, end: 9 },
+    ]);
+    expect(shownText(b!)).toBe("I have come back, and the door is open.");
+    const [one] = findBlocks(text.replace("shows current", "shows 1 changes"));
+    expect(one).toMatchObject({ shows: 0, changes: true });
+    expect(shownText(one!)).toBe("I have been here before.");
+  });
+
+  it("an older first draft reads as revision 1", () => {
+    const [b] = findBlocks(legacy("edited"));
+    expect(b).toMatchObject({ type: "revision", legacy: true, shows: "current", changes: false, current: 2, run: { start: 3, end: 5 } });
+    expect(b?.revisions).toEqual([{ number: 1, date: "", name: "", text: "I have been here before.", start: 3, end: 5 }]);
+    expect(findBlocks(legacy("review"))[0]).toMatchObject({ shows: "current", changes: true });
+    expect(findBlocks(legacy("writing"))[0]).toMatchObject({ shows: 0, changes: false });
+  });
+
+  it("a shows line naming no kept revision shows the current one", () => {
+    const text = withKept("Now.", [[1, "2026-11-12", "", "One."], [2, "2026-11-20", "", "Two."]], "4");
+    expect(findBlocks(text)[0]?.shows).toBe("current");
   });
 
   it("keeps paragraph lines and blank lines, without their > prefix", () => {
@@ -98,12 +147,12 @@ describe("finding writing blocks", () => {
     expect(blocks.map((b) => [b.title, b.text])).toEqual([["Folded", "Real."]]);
   });
 
-  it("finds the block a line belongs to, including its comment", () => {
+  it("finds the block a line belongs to, including its kept revisions", () => {
     const blocks = findBlocks(`Before.\n${reviewed()}\nAfter.`);
     expect(blockAtLine(blocks, 0)).toBeNull();
     expect(blockAtLine(blocks, 1)?.start).toBe(1);
-    expect(blockAtLine(blocks, 6)?.start).toBe(1);
-    expect(blockAtLine(blocks, 7)).toBeNull();
+    expect(blockAtLine(blocks, 7)?.start).toBe(1);
+    expect(blockAtLine(blocks, 8)).toBeNull();
   });
 });
 
@@ -150,7 +199,7 @@ describe("making writing blocks", () => {
 });
 
 describe("unwrapBlocks", () => {
-  it("turns each block into plain paragraphs and drops its first draft", () => {
+  it("turns each block into plain paragraphs and drops its kept revisions", () => {
     const text = `## Work\n${reviewed()}\n\n> [!writing]\n> Second.\n## Reflection\nDone.`;
     expect(unwrapBlocks(text)).toBe("## Work\nI have come back before.\n\nSecond.\n## Reflection\nDone.");
   });
@@ -160,6 +209,7 @@ describe("unwrapBlocks", () => {
     expect(unwrapBlocks(text)).toBe(text);
   });
 });
+
 
 /** Apply a key edit to text whose cursor is marked with |, and mark the new cursor the same way. */
 function press(key: (text: string, pos: number) => KeyEdit | null, marked: string): string | null {
@@ -181,8 +231,8 @@ describe("keys inside a block", () => {
   it("enter on an empty last line starts another paragraph", () => {
     // Pressing Enter twice out of habit never throws the writer out of the block.
     expect(press(enterAt, "> [!writing]\n> The door.\n> |\n\nAfter.")).toBe("> [!writing]\n> The door.\n> \n> |\n\nAfter.");
-    const reviewedBlock = "> [!writing]\n> The door.\n> |\n\n%% writing-block first-draft review\nA door.\n%%";
-    expect(findBlocks(press(enterAt, reviewedBlock)!.replace("|", ""))[0]?.firstDraft?.text).toBe("A door.");
+    const keptBlock = "> [!writing]\n> The door.\n> |\n\n%% writing-block shows current %%\n%% writing-block revision 1 2026-11-12\nA door.\n%%";
+    expect(findBlocks(press(enterAt, keptBlock)!.replace("|", ""))[0]?.revisions[0]?.text).toBe("A door.");
   });
 
   it("enter on a block's only empty line starts a paragraph instead of leaving", () => {
@@ -202,8 +252,8 @@ describe("keys inside a block", () => {
 
   it("backspace at the first paragraph's start never deletes into the header", () => {
     expect(press(backspaceAt, "> [!writing]\n> |One.")).toBe("> [!writing]\n> |One.");
-    const reviewedEmpty = "> [!writing]\n> |\n\n%% writing-block first-draft review\nA door.\n%%";
-    expect(press(backspaceAt, reviewedEmpty)).toBe(reviewedEmpty);
+    const keptEmpty = "> [!writing]\n> |\n\n%% writing-block shows current %%\n%% writing-block revision 1 2026-11-12\nA door.\n%%";
+    expect(press(backspaceAt, keptEmpty)).toBe(keptEmpty);
   });
 
   it("leaves keys mid-line and outside blocks to the editor", () => {
@@ -223,85 +273,261 @@ describe("keys inside a block", () => {
   });
 });
 
-/** Switch the first block (or the nth) to a mode and return the new note text, or the refusal. */
-function switchTo(text: string, mode: BlockMode, n = 0): string {
+const TODAY = "2026-11-28";
+
+/** Act on the first block (or the nth) and return the new note text, or the refusal. */
+function act(text: string, action: RevisionAction, n = 0, today = TODAY): string {
   const block = findBlocks(text)[n];
   if (!block) throw new Error("no block");
-  const r = setMode(text, block, mode);
+  const r = reviseBlock(text, block, action, today);
   if ("refused" in r) return `refused: ${r.refused}`;
   if ("unchanged" in r) return text;
   return text.slice(0, r.change.from) + r.change.insert + text.slice(r.change.to);
 }
 
-describe("modes and the first draft", () => {
+/** The lines below the block: the shows line and kept revisions. */
+const kept = (text: string) => text.split("\n").slice((findBlocks(text)[0]?.end ?? 0) + 2);
+
+describe("keeping revisions", () => {
   const written = "## Work\n> [!writing|revision]\n> I have been here before.\n\n## Reflection";
 
-  it("first review saves the text as the first draft below the block", () => {
-    expect(switchTo(written, "review")).toBe(
-      "## Work\n> [!writing|revision]\n> I have been here before.\n\n%% writing-block first-draft review\nI have been here before.\n%%\n\n## Reflection"
+  it("the first new revision keeps the text as revision 1", () => {
+    expect(act(written, { kind: "new" }, 0, "2026-11-12")).toBe(
+      "## Work\n> [!writing|revision]\n> I have been here before.\n\n%% writing-block shows current %%\n%% writing-block revision 1 2026-11-12\nI have been here before.\n%%\n\n## Reflection"
     );
-    const [b] = findBlocks(switchTo(written, "review"));
-    expect(b).toMatchObject({ mode: "review", text: "I have been here before.", firstDraft: { text: "I have been here before." } });
+    const [b] = findBlocks(act(written, { kind: "new" }));
+    expect(b).toMatchObject({ text: "I have been here before.", current: 2, shows: "current", changes: false });
+    expect(toolbarControls(b!).selector).toBe("Revision 2");
   });
 
-  it("going straight to Edited also keeps the first draft", () => {
-    expect(findBlocks(switchTo(written, "edited"))[0]?.firstDraft).toMatchObject({ mode: "edited", text: "I have been here before." });
-    expect(switchTo(written, "writing")).toBe(written);
+  it("a new revision is kept after the others, and changes start again", () => {
+    const two = withKept("Third pass.", [[1, "2026-11-12", "", "One."], [2, "2026-11-20", "", "Two."]], "current changes");
+    const text = act(two, { kind: "new" });
+    expect(text).toBe(`${two}\n%% writing-block revision 3 ${TODAY}\nThird pass.\n%%`);
+    const [b] = findBlocks(text);
+    expect(b).toMatchObject({ current: 4, changes: true });
+    expect(diffSegments(previousText(b!)!, b!.text).every((g) => g.kind === "same")).toBe(true);
   });
 
-  it("switching modes changes only the mode word", () => {
-    const reviewedText = switchTo(written, "review");
-    const edited = switchTo(reviewedText, "edited");
-    expect(edited).toBe(reviewedText.replace("first-draft review", "first-draft edited"));
-    expect(switchTo(edited, "edited")).toBe(edited);
+  it("a new revision keeps the current text, whatever is shown", () => {
+    const two = withKept("Now.", [[1, "2026-11-12", "", "One."], [2, "2026-11-20", "", "Two."]], "1");
+    const [b] = findBlocks(act(two, { kind: "new" }));
+    expect(b?.revisions[2]).toMatchObject({ number: 3, text: "Now." });
+    expect(b?.shows).toBe("current");
   });
 
-  it("the first draft never changes across mode switches", () => {
-    let text = switchTo(written, "review").replace("> I have been here before.", "> I have come back.");
-    for (const mode of ["edited", "writing", "review", "edited", "writing"] as const) text = switchTo(text, mode);
-    expect(findBlocks(text)[0]).toMatchObject({ text: "I have come back.", mode: "writing", firstDraft: { text: "I have been here before." } });
-  });
-
-  it("each block keeps its own mode", () => {
-    const two = `${written}\n\n> [!writing|revision]\n> Second.\n`;
-    const text = switchTo(switchTo(two, "review", 0), "edited", 1);
-    expect(findBlocks(text).map((b) => b.mode)).toEqual(["review", "edited"]);
-    expect(findBlocks(switchTo(text, "writing", 0)).map((b) => b.mode)).toEqual(["writing", "edited"]);
-  });
-
-  it("refuses review when the writing contains %%", () => {
+  it("refuses a new revision when the writing contains %%", () => {
     const withMarks = "> [!writing|revision]\n> Fifty %% off.";
-    expect(switchTo(withMarks, "review")).toMatch(/^refused: .*%%/);
+    expect(act(withMarks, { kind: "new" })).toMatch(/^refused: .*%%/);
+    expect(act(withKept("Fifty %% off.", [[1, "2026-11-12", "", "One."]], "1"), { kind: "restore", index: 0 })).toMatch(/^refused: .*%%/);
   });
 
-  it("keeps blank lines and paragraphs in the first draft", () => {
-    const text = switchTo("> [!writing|revision]\n> One.\n>\n> Two.", "review");
-    expect(findBlocks(text)[0]?.firstDraft?.text).toBe("One.\n\nTwo.");
+  it("keeps blank lines and paragraphs in a revision", () => {
+    const text = act("> [!writing|revision]\n> One.\n>\n> Two.", { kind: "new" });
+    expect(findBlocks(text)[0]?.revisions[0]?.text).toBe("One.\n\nTwo.");
+  });
+});
+
+describe("showing revisions", () => {
+  const three = withKept("Now.", [[1, "2026-11-12", "", "One."], [2, "2026-11-20", "", "Two."], [3, "2026-11-25", "", "Three."]]);
+
+  it("showing a revision changes only the shows line", () => {
+    const text = act(three, { kind: "show", index: 0 });
+    expect(text).toBe(three.replace("shows current %%", "shows 1 %%"));
+    expect(shownText(findBlocks(text)[0]!)).toBe("One.");
+    expect(act(text, { kind: "show", index: "current" })).toBe(three);
+  });
+
+  it("previous and next step through the revisions", () => {
+    const shown = (t: string) => findBlocks(t)[0]?.shows;
+    let text = act(three, { kind: "step", by: -1 });
+    expect(shown(text)).toBe(2);
+    text = act(text, { kind: "step", by: -1 });
+    expect(shown(text)).toBe(1);
+    text = act(text, { kind: "step", by: 1 });
+    expect(shown(text)).toBe(2);
+    // No further than the current revision, nor back past revision 1.
+    expect(act(three, { kind: "step", by: 1 })).toBe(three);
+    const first = act(three, { kind: "show", index: 0 });
+    expect(act(first, { kind: "step", by: -1 })).toBe(first);
+  });
+
+  it("each block keeps what it shows", () => {
+    const two = `${three}\n\n${withKept("Other.", [[1, "2026-11-12", "", "Other then."]], "current changes")}`;
+    const text = act(two, { kind: "show", index: 0 }, 0);
+    expect(findBlocks(text).map((b) => [b.shows, b.changes])).toEqual([
+      [0, false],
+      ["current", true],
+    ]);
+  });
+
+  it("toggling changes changes only the shows line", () => {
+    const on = act(three, { kind: "changes", on: true });
+    expect(on).toBe(three.replace("shows current %%", "shows current changes %%"));
+    expect(act(on, { kind: "changes", on: false })).toBe(three);
+    // A block with nothing kept has nothing to compare with.
+    expect(act("> [!writing|revision]\n> New.", { kind: "changes", on: true })).toBe("> [!writing|revision]\n> New.");
+  });
+
+  it("a kept revision's changes are against the one before it", () => {
+    const text = withKept("Now.", [[1, "2026-11-12", "", "I have been here before."], [2, "2026-11-20", "", "I have come back before."]], "2 changes");
+    const [b] = findBlocks(text);
+    expect(previousText(b!)).toBe("I have been here before.");
+    const segs = diffSegments(previousText(b!)!, shownText(b!));
+    expect(segs.filter((g) => g.kind !== "same").map((g) => [g.kind, g.text.trim()])).toEqual([
+      ["removed", "been here"],
+      ["added", "come back"],
+    ]);
+    // Revision 1 has nothing before it; the current revision compares with the newest kept one.
+    expect(previousText(findBlocks(text.replace("shows 2", "shows 1"))[0]!)).toBeNull();
+    expect(previousText(findBlocks(text.replace("shows 2", "shows current"))[0]!)).toBe("I have come back before.");
+  });
+});
+
+describe("restoring, renaming and deleting revisions", () => {
+  const two = withKept("The door is open.", [[1, "2026-11-12", "", "I have been here before."], [2, "2026-11-20", "", "I have come back before."]], "1");
+
+  it("restoring keeps the current text first, then puts the revision back", () => {
+    const block = findBlocks(two)[0]!;
+    const r = reviseBlock(two, block, { kind: "restore", index: 0 }, TODAY);
+    expect(r).toMatchObject({ message: "Kept revision 3 and restored revision 1." });
+    const text = act(two, { kind: "restore", index: 0 });
+    const [b] = findBlocks(text);
+    expect(b).toMatchObject({ text: "I have been here before.", shows: "current", current: 4 });
+    expect(b?.revisions.map((k) => [k.number, k.date, k.text])).toEqual([
+      [1, "2026-11-12", "I have been here before."],
+      [2, "2026-11-20", "I have come back before."],
+      [3, TODAY, "The door is open."],
+    ]);
+  });
+
+  it("restoring doesn't keep the same text twice", () => {
+    const same = two.replace("> The door is open.", "> I have come back before.");
+    const r = reviseBlock(same, findBlocks(same)[0]!, { kind: "restore", index: 0 }, TODAY);
+    expect(r).toMatchObject({ message: "Restored revision 1." });
+    const [b] = findBlocks(act(same, { kind: "restore", index: 0 }));
+    expect(b?.revisions).toHaveLength(2);
+    expect(b?.text).toBe("I have been here before.");
+  });
+
+  it("restoring is not the writer's typing", () => {
+    // Restore is a revision change: never counted, and neither is undoing or redoing it.
+    expect(countsAsWriting("inkwell.block-revision")).toBe(false);
+    const history = new RevisionHistory();
+    history.kept("[restore]", "[inverse]");
+    expect(history.undoes("undo", "[inverse]")).toBe(true);
+    expect(history.undoes("redo", "[restore]")).toBe(true);
+    expect(history.undoes("undo", "[typing]")).toBe(false);
+    expect(history.undoes("input.type", "[inverse]")).toBe(false);
+  });
+
+  it("renaming changes only the revision's opening line", () => {
+    const named = act(two, { kind: "rename", index: 1, name: "  Tighter\nending " });
+    expect(named).toBe(two.replace("revision 2 2026-11-20", "revision 2 2026-11-20 Tighter ending"));
+    expect(findBlocks(named)[0]?.revisions[1]?.name).toBe("Tighter ending");
+    expect(act(named, { kind: "rename", index: 1, name: "" })).toBe(two);
+    expect(act(two, { kind: "rename", index: 1, name: "50%% off" })).toMatch(/^refused: .*%%/);
+  });
+
+  it("deleting a revision keeps the others' numbers", () => {
+    const text = act(two, { kind: "delete", index: 0 });
+    const [b] = findBlocks(text);
+    expect(b?.revisions.map((k) => k.number)).toEqual([2]);
+    expect(b).toMatchObject({ shows: "current", current: 3, text: "The door is open." });
+    expect(kept(text)).toEqual(["%% writing-block shows current %%", "%% writing-block revision 2 2026-11-20", "I have come back before.", "%%"]);
+  });
+
+  it("deleting the only revision leaves nothing kept", () => {
+    const one = withKept("Now.", [[1, "2026-11-12", "", "Then."]], "1");
+    const text = act(one, { kind: "delete", index: 0 });
+    expect(text).toBe("> [!writing|revision]\n> Now.");
+    expect(findBlocks(text)[0]).toMatchObject({ revisions: [], current: 1, run: null });
+    expect(act(`${one}\n\nAfter.`, { kind: "delete", index: 0 })).toBe("> [!writing|revision]\n> Now.\n\nAfter.");
+  });
+
+  it("revision tools change nothing in a free-write block", () => {
+    const text = "> [!writing]\n> Free.";
+    const actions: RevisionAction[] = [{ kind: "new" }, { kind: "changes", on: true }, { kind: "step", by: -1 }, { kind: "show", index: 0 }];
+    for (const a of actions) expect(act(text, a)).toBe(text);
+  });
+
+  it("an older first draft is rewritten only by the writer's first change", () => {
+    // Reading it changes nothing; the first change writes the new format, keeping the first draft as revision 1.
+    expect(findBlocks(legacy("edited"))[0]?.legacy).toBe(true);
+    const text = act(legacy("edited"), { kind: "new" });
+    expect(kept(text)).toEqual([
+      "%% writing-block shows current %%",
+      "%% writing-block revision 1",
+      "I have been here before.",
+      "%%",
+      `%% writing-block revision 2 ${TODAY}`,
+      "I have come back before.",
+      "%%",
+    ]);
+    expect(findBlocks(text)[0]?.legacy).toBe(false);
+    expect(kept(act(legacy("review"), { kind: "show", index: 0 }))[0]).toBe("%% writing-block shows 1 changes %%");
   });
 });
 
 describe("the block toolbar", () => {
-  it("a revision callout is a revision block, with its three modes", () => {
-    const block = findBlocks("> [!writing|revision]\n> Text.")[0]!;
-    expect(blockTypeOf(block)).toBe(REVISION_BLOCK);
-    expect(REVISION_BLOCK.modes.map((m) => m.label)).toEqual(["Draft", "Review", "Edited"]);
-  });
-
-  it("a free-write block has no modes", () => {
-    for (const header of ["> [!writing]", "> [!writing|timer] Morning"]) {
-      const block = findBlocks(`${header}\n> Text.`)[0]!;
-      expect(blockTypeOf(block)).toBe(FREEWRITE_BLOCK);
-    }
-    expect(FREEWRITE_BLOCK.modes).toEqual([]);
+  it("a revision callout is a revision block, and a free-write block has its label", () => {
+    expect(blockTypeOf(findBlocks("> [!writing|revision]\n> Text.")[0]!)).toBe(REVISION_BLOCK);
     expect(FREEWRITE_BLOCK.label).toBe("Free-write");
   });
 
-  it("picking modes in any order", () => {
-    let text = "> [!writing|revision]\n> Draft.";
-    for (const mode of ["edited", "writing", "review", "writing", "edited"] as const) {
-      text = switchTo(text, mode);
-      expect(findBlocks(text)[0]?.mode).toBe(mode);
+  it("a free-write block has no revisions", () => {
+    for (const header of ["> [!writing]", "> [!writing|timer] Morning"]) {
+      const block = findBlocks(`${header}\n> Text.`)[0]!;
+      expect(blockTypeOf(block)).toBe(FREEWRITE_BLOCK);
+      expect(toolbarControls(block)).toEqual({ selector: null, changes: false, icons: false });
     }
+  });
+
+  it("the toolbar's controls follow what the block shows", () => {
+    const controls = (text: string) => toolbarControls(findBlocks(text)[0]!);
+    expect(controls("> [!writing|revision]\n> New.")).toEqual({ selector: "Revision 1", changes: false, icons: false });
+    const two = withKept("Now.", [[1, "2026-11-12", "", "One."], [2, "2026-11-20", "", "Two."]]);
+    expect(controls(two)).toEqual({ selector: "Revision 3", changes: true, icons: false });
+    expect(controls(two.replace("shows current", "shows 2"))).toEqual({ selector: "Revision 2", changes: true, icons: true });
+    expect(controls(two.replace("shows current", "shows 1"))).toEqual({ selector: "Revision 1", changes: false, icons: true });
+  });
+
+  it("the selector lists revisions newest first", () => {
+    const two = withKept("Now.", [[1, "2026-11-12", "", "One."], [2, "2026-11-20", "Tighter ending", "Two."]]);
+    expect(revisionMenu(findBlocks(two)[0]!)).toEqual([
+      { label: "Revision 3 · current", index: "current", shown: true },
+      { label: "Revision 2 · 2026-11-20 · Tighter ending", index: 1, shown: false },
+      { label: "Revision 1 · 2026-11-12", index: 0, shown: false },
+    ]);
+    expect(revisionMenu(findBlocks(legacy("writing"))[0]!)[1]).toEqual({ label: "Revision 1", index: 0, shown: true });
+  });
+
+  it("a revision in a file is applied only if the block is unchanged", async () => {
+    const path = "Draft.md";
+    const two = withKept("Now.", [[1, "2026-11-12", "", "One."]]);
+    const app = new FakeApp().seed({ [path]: `# Draft\n${two}\n` });
+    const firsts: string[] = [];
+    const host: WritingBlockHost = {
+      app: app as never,
+      tools: [],
+      onWritingInBlock: () => undefined,
+      onBlockWords: () => undefined,
+      onRevisionKept: ({ sourcePath }) => firsts.push(sourcePath),
+    };
+    const shown = findBlocks(app.textOf(path) ?? "")[0]!;
+    const after = await reviseInFile(app as never, app.file(path), shown.start, shown, { kind: "show", index: 0 }, host);
+    expect(after).toBe(`# Draft\n${two.replace("shows current", "shows 1")}\n`);
+    expect(app.textOf(path)).toBe(after);
+    // What was shown is out of date now: nothing changes.
+    expect(await reviseInFile(app as never, app.file(path), shown.start, shown, { kind: "new" }, host)).toBeNull();
+    expect(app.textOf(path)).toBe(after);
+    expect(firsts).toEqual([]);
+    // Keeping a revision tells the host.
+    const fresh = new FakeApp().seed({ [path]: "> [!writing|revision]\n> Words.\n" });
+    host.app = fresh as never;
+    const block = findBlocks(fresh.textOf(path) ?? "")[0]!;
+    await reviseInFile(fresh as never, fresh.file(path), block.start, block, { kind: "new" }, host);
+    expect(firsts).toEqual([path]);
   });
 });
 
@@ -318,20 +544,22 @@ describe("lines Markdown counts as part of the block", () => {
     expect(findBlocks("> [!writing]\n> One.\n>\nNot in.")[0]?.lines).toEqual(["One.", ""]);
   });
 
-  it("finds the first draft below a block whose last lines have no > (the writer's note)", () => {
+
+  it("finds the kept revisions below a block whose last lines have no > (the writer's note)", () => {
     const note = [
       ">[!writing]",
       ">The door was open.",
       "> Second line.",
       "Third line, no prefix.",
       "",
-      "%% writing-block first-draft writing",
+      "%% writing-block shows 1 %%",
+      "%% writing-block revision 1 2026-11-12",
       "The door was open.",
       "%%",
     ].join("\n");
     const [b] = findBlocks(note);
     expect(b?.lines).toEqual(["The door was open.", "Second line.", "Third line, no prefix."]);
-    expect(b?.firstDraft?.text).toBe("The door was open.");
+    expect(b?.revisions[0]?.text).toBe("The door was open.");
   });
 });
 
@@ -346,22 +574,22 @@ describe("guards while editing", () => {
     expect(widenJoin(text, two + 2, two + 4)).toEqual({ from: two + 2, to: two + 4, insert: "" });
   });
 
-  it("the kept first draft can't be edited by accident", () => {
-    const text = "> [!writing]\n> One.\n\n%% writing-block first-draft review\nOne.\n%%\nAfter.";
-    const drafts = guardedDrafts(text);
+  it("kept revisions can't be edited by accident", () => {
+    const text = withKept("One.", [[1, "2026-11-12", "", "One."]]) + "\nAfter.";
+    const runs = guardedRuns(text);
     const after = text.indexOf("After.");
     const inComment = text.indexOf("One.\n%%");
     // Backspace at the start of the line below joins it onto the closing %%: refused.
-    expect(damagesFirstDraft(drafts, after - 1, after, after, after)).toBe(true);
-    // Typing on the blank line between block and comment: refused.
-    expect(damagesFirstDraft(drafts, text.indexOf("\n\n%%") + 1, text.indexOf("\n\n%%") + 1, 0, 0)).toBe(true);
+    expect(damagesRevisions(runs, after - 1, after, after, after)).toBe(true);
+    // Typing on the blank line between block and comments: refused.
+    expect(damagesRevisions(runs, text.indexOf("\n\n%%") + 1, text.indexOf("\n\n%%") + 1, 0, 0)).toBe(true);
     // Typing on the line below, or in the writing: fine.
-    expect(damagesFirstDraft(drafts, after, after, after, after)).toBe(false);
-    expect(damagesFirstDraft(drafts, 16, 16, 16, 16)).toBe(false);
-    // With the cursor in the comment, the writer is editing it by hand: allowed.
-    expect(damagesFirstDraft(drafts, inComment, inComment + 1, inComment, inComment)).toBe(false);
-    // Deleting the whole block with its draft: allowed.
-    expect(damagesFirstDraft(drafts, 0, after, 0, after)).toBe(false);
+    expect(damagesRevisions(runs, after, after, after, after)).toBe(false);
+    expect(damagesRevisions(runs, 25, 25, 25, 25)).toBe(false);
+    // With the cursor in the comments, the writer is editing them by hand: allowed.
+    expect(damagesRevisions(runs, inComment, inComment + 1, inComment, inComment)).toBe(false);
+    // Deleting the whole block with its revisions: allowed.
+    expect(damagesRevisions(runs, 0, after, 0, after)).toBe(false);
   });
 });
 
@@ -388,16 +616,23 @@ describe("keeping the block whole", () => {
     expect(edit(text, widenJoin(text, two, text.indexOf("\n> Three.")))).toBe("> [!writing]\n> One.\n> \n> Three.");
   });
 
-  it("a damaged closing %% means never reviewed, and nothing past it is read", () => {
+
+  it("a damaged closing %% keeps only the revisions before it", () => {
     const text = [
-      "> [!writing]", "> A now.", "", "%% writing-block first-draft review", "A then.", "%%x", "Between.", "",
-      "> [!writing]", "> B now.", "", "%% writing-block first-draft review", "B then.", "%%",
+      "> [!writing]", "> A now.", "", "%% writing-block shows current %%",
+      "%% writing-block revision 1 2026-11-12", "A one.", "%%",
+      "%% writing-block revision 2 2026-11-20", "A two.", "%%x", "Between.", "",
+      "> [!writing|revision]", "> B now.", "", "%% writing-block shows current %%", "%% writing-block revision 1 2026-11-12", "B then.", "%%",
     ].join("\n");
     const blocks = findBlocks(text);
     expect(blocks.map((b) => b.text)).toEqual(["A now.", "B now."]);
-    expect(blocks[0]?.firstDraft).toBeNull();
-    expect(blocks[1]?.firstDraft?.text).toBe("B then.");
+    expect(blocks[0]?.revisions.map((r) => r.text)).toEqual(["A one."]);
+    expect(blocks[0]?.run).toEqual({ start: 3, end: 6 });
+    expect(blocks[1]?.revisions.map((r) => r.text)).toEqual(["B then."]);
+    // A new revision goes after the last one read, and the damaged one is left as it is.
+    expect(act(text, { kind: "new" })).toContain("%%\n%% writing-block revision 2 2026-11-28\nA now.\n%%\n%% writing-block revision 2 2026-11-20\nA two.\n%%x");
   });
+
 
   it("the cursor never rests on the hidden header", () => {
     const text = "## Work\n> [!writing]\n> Words.\n\nAfter.";
@@ -434,34 +669,35 @@ describe("keeping the block whole", () => {
     expect(breaksHeader(text, first, text.indexOf("\n\nAfter."), "")).toBe(false);
   });
 
-  it("the folded first draft is passed over, never opened by moving", () => {
-    const text = "> [!writing]\n> Now.\n\n%% writing-block first-draft review\nThen.\n%%\nAfter.";
+
+  it("the folded revisions are passed over, never opened by moving", () => {
+    const text = withKept("Now.", [[1, "2026-11-12", "", "Then."]]) + "\nAfter.";
     const lastEnd = text.indexOf("\n\n%%");
     const open = text.indexOf("%% writing-block");
     const close = text.indexOf("%%\nAfter.") + 2;
-    // Down past the block (landing on the fold's edge): below the first draft.
+    // Down past the block (landing on the fold's edge): below the kept revisions.
     expect(cursorStop(text, close, lastEnd, false)).toBe(close + 1);
     expect(cursorStop(text, open, lastEnd, false)).toBe(close + 1);
-    // Up from below: into the writing's last line. The blank line above the draft isn't a stop either.
+    // Up from below: into the writing's last line. The blank line above them isn't a stop either.
     expect(cursorStop(text, close, close + 3, false)).toBe(lastEnd);
     expect(cursorStop(text, lastEnd + 1, close + 3, true)).toBe(lastEnd);
-    // Strictly inside the comment (opened by a click on it): left alone, so it can be edited by hand.
+    // Strictly inside the comments (opened by a click): left alone, so they can be edited by hand.
     expect(cursorStop(text, open + 5, open + 5, true)).toBeNull();
   });
 
-  it("typing at the edges of a first draft is refused", () => {
-    const text = "> [!writing]\n> Now.\n\n%% writing-block first-draft review\nThen.\n%%\nAfter.";
-    const drafts = guardedDrafts(text);
+  it("typing at the edges of the kept revisions is refused", () => {
+    const text = withKept("Now.", [[1, "2026-11-12", "", "Then."]]) + "\nAfter.";
+    const runs = guardedRuns(text);
     const open = text.indexOf("%% writing-block");
     const close = text.indexOf("%%\nAfter.") + 2;
-    expect(damagesFirstDraft(drafts, close, close, close, close, "x")).toBe(true);
-    expect(damagesFirstDraft(drafts, open, open, open, open, "x")).toBe(true);
-    // Enter at the very end of the draft adds a line below it: fine.
-    expect(damagesFirstDraft(drafts, close, close, close, close, "\n")).toBe(false);
+    expect(damagesRevisions(runs, close, close, close, close, "x")).toBe(true);
+    expect(damagesRevisions(runs, open, open, open, open, "x")).toBe(true);
+    // Enter at the very end of the revisions adds a line below them: fine.
+    expect(damagesRevisions(runs, close, close, close, close, "\n")).toBe(false);
   });
 
   it("the end of a locked block is locked too", () => {
-    const note = "Before.\n> [!writing]\n> Revised.\n\n%% writing-block first-draft writing\nFirst.\n%%\nAfter.";
+    const note = `Before.\n${withKept("Revised.", [[1, "2026-11-12", "", "First."]], "1")}\nAfter.`;
     const ranges = lockedRanges(note);
     const end = ranges[0]!.to;
     expect(touchesLocked(ranges, end, end, "x")).toBe(true);
@@ -483,8 +719,8 @@ describe("keeping the block whole", () => {
 
   it("down arrow on the last line of a note leaves the block", () => {
     expect(press(leaveAtEnd, "> [!writing]\n> The en|d.")).toBe("> [!writing]\n> The end.\n\n|");
-    const reviewedAtEnd = "> [!writing]\n> Now.|\n\n%% writing-block first-draft review\nThen.\n%%";
-    expect(press(leaveAtEnd, reviewedAtEnd)).toBe(reviewedAtEnd.replace("|", "") + "\n|");
+    const keptAtEnd = withKept("Now.|", [[1, "2026-11-12", "", "Then."]], "current", "> [!writing]");
+    expect(press(leaveAtEnd, keptAtEnd)).toBe(keptAtEnd.replace("|", "") + "\n|");
     // With a line below the block, the arrow key does its usual job.
     expect(press(leaveAtEnd, "> [!writing]\n> The en|d.\n\nAfter.")).toBeNull();
     expect(press(leaveAtEnd, "> [!writing]\n> On|e.\n> Two.")).toBeNull();
@@ -493,7 +729,7 @@ describe("keeping the block whole", () => {
 
 const rebuild = (segs: DiffSegment[], keep: DiffSegment["kind"]) => segs.filter((g) => g.kind === "same" || g.kind === keep).map((g) => g.text).join("");
 
-describe("review: what changed since the first draft", () => {
+describe("changes: what changed since the revision before", () => {
   it("diff marks replaced words as removed then added", () => {
     const segs = diffSegments("I have been here before.", "I have come back before.");
     expect(segs.filter((g) => g.kind !== "same").map((g) => [g.kind, g.text.trim()])).toEqual([
@@ -519,7 +755,7 @@ describe("review: what changed since the first draft", () => {
     expect(text(joined[0]!)).toBe("One. Two.");
   });
 
-  it("rebuilding the first draft from the segments gives it back exactly", () => {
+  it("rebuilding the revision before from the segments gives it back exactly", () => {
     const cases: [string, string][] = [
       ["I have been here before.\n\nThe door was open.", "I have come back.\nThe door, open, was not.\nNew ending."],
       ["", "All new."],
@@ -545,15 +781,15 @@ describe("review: what changed since the first draft", () => {
     expect(rebuild(segs, "added")).toBe(after);
   });
 
-  it("edited shows current text with no marks", () => {
+  it("changes off shows the text with no marks", () => {
     expect(plainParagraphs("One.\n\nTwo.")).toEqual([[{ kind: "same", text: "One." }], [], [{ kind: "same", text: "Two." }]]);
   });
 });
 
-describe("Draft mode after review", () => {
-  const note = "Before.\n> [!writing]\n> Revised.\n\n%% writing-block first-draft writing\nFirst.\n%%\nAfter.";
+describe("showing a kept revision", () => {
+  const note = `Before.\n${withKept("Revised.", [[1, "2026-11-12", "", "First."]], "1")}\nAfter.`;
 
-  it("typing into a reviewed block in Draft mode is refused", () => {
+  it("typing into a block showing a kept revision is refused", () => {
     const ranges = lockedRanges(note);
     expect(ranges).toEqual([{ from: 8, to: note.indexOf("%%\nAfter.") + 2 }]);
     const inWriting = note.indexOf("Revised.");
@@ -563,9 +799,9 @@ describe("Draft mode after review", () => {
     expect(touchesLocked(ranges, 0, 0)).toBe(false);
     expect(touchesLocked(ranges, note.indexOf("After."), note.indexOf("After."))).toBe(false);
     expect(touchesLocked(ranges, 8, ranges[0]!.to)).toBe(false);
-    // Review and Edited blocks, and blocks never reviewed, aren't locked.
-    expect(lockedRanges(note.replace("first-draft writing", "first-draft review"))).toEqual([]);
-    expect(lockedRanges("> [!writing]\n> Never reviewed.")).toEqual([]);
+    // Showing the current revision, with or without changes, and nothing kept: not locked.
+    expect(lockedRanges(note.replace("shows 1 %%", "shows current changes %%"))).toEqual([]);
+    expect(lockedRanges("> [!writing|revision]\n> Nothing kept.")).toEqual([]);
   });
 
   it("the cursor moves past a locked block in the direction it was going", () => {
@@ -630,32 +866,32 @@ describe("writing in a block", () => {
     expect(writingAt(note, 0)).toBe(false);
     expect(writingAt(note, note.indexOf("[!writing]"))).toBe(false);
     expect(writingAt(note, note.indexOf("After."))).toBe(false);
-    // A reviewed block in Draft mode is locked; in Review or Edited the writer can write in it again.
-    const reviewed = "> [!writing]\n> Revised.\n\n%% writing-block first-draft writing\nFirst.\n%%";
-    expect(writingAt(reviewed, reviewed.indexOf("Revised."))).toBe(false);
-    const inReview = reviewed.replace("first-draft writing", "first-draft review");
-    expect(writingAt(inReview, inReview.indexOf("Revised."))).toBe(true);
-    // The opened first draft is edited by hand, not written in.
-    expect(writingAt(inReview, inReview.indexOf("First."))).toBe(false);
+    // A block showing a kept revision is locked; showing the current one, the writer can write in it again.
+    const showing = withKept("Revised.", [[1, "2026-11-12", "", "First."]], "1");
+    expect(writingAt(showing, showing.indexOf("Revised."))).toBe(false);
+    const current = showing.replace("shows 1", "shows current changes");
+    expect(writingAt(current, current.indexOf("Revised."))).toBe(true);
+    // The opened revisions are edited by hand, not written in.
+    expect(writingAt(current, current.indexOf("First."))).toBe(false);
   });
 });
 
 describe("drafting in a block", () => {
-  const reviewed = (mode: string) => `> [!writing]\n> Revised.\n\n%% writing-block first-draft ${mode}\nFirst.\n%%`;
+  const revised = (shows: string) => withKept("Revised.", [[1, "2026-11-12", "", "First."]], shows);
 
-  it("drafting means Draft mode before review", () => {
-    expect(drafting(findBlocks("> [!writing]\n> New.")[0]!)).toBe(true);
-    for (const mode of ["writing", "review", "edited"]) expect(drafting(findBlocks(reviewed(mode))[0]!)).toBe(false);
+  it("drafting means nothing kept yet", () => {
+    expect(drafting(findBlocks("> [!writing|revision]\n> New.")[0]!)).toBe(true);
+    for (const shows of ["1", "current", "current changes"]) expect(drafting(findBlocks(revised(shows))[0]!)).toBe(false);
   });
 
-  it("draftingAt is false in a reviewed block and outside blocks", () => {
-    const note = "Prompt.\n> [!writing]\n> Line one.\n\nReflection.";
+  it("draftingAt is false in a block with kept revisions and outside blocks", () => {
+    const note = "Prompt.\n> [!writing|revision]\n> Line one.\n\nReflection.";
     expect(draftingAt(note, note.indexOf("Line one."))).toBe(true);
     expect(draftingAt(note, 0)).toBe(false);
-    expect(draftingAt(note, note.indexOf("[!writing]"))).toBe(false);
+    expect(draftingAt(note, note.indexOf("[!writing"))).toBe(false);
     expect(draftingAt(note, note.indexOf("Reflection."))).toBe(false);
-    for (const mode of ["writing", "review", "edited"]) {
-      const text = reviewed(mode);
+    for (const shows of ["1", "current", "current changes"]) {
+      const text = revised(shows);
       expect(draftingAt(text, text.indexOf("Revised."))).toBe(false);
       expect(draftingAt(text, text.indexOf("First."))).toBe(false);
     }
@@ -668,9 +904,10 @@ describe("words in blocks", () => {
     expect(blockWords(text)).toBe(5);
   });
 
-  it("doesn't count a reviewed block's first draft or its title", () => {
-    // "I have come back before." is five words; the title and the kept first draft aren't counted.
+  it("doesn't count a block's kept revisions, its shows line or its title", () => {
+    // "I have come back before." is five words; the title and the kept revisions aren't counted.
     expect(blockWords(reviewed())).toBe(5);
+    expect(blockWords(legacy())).toBe(5);
   });
 
   it("doesn't count words outside blocks", () => {
@@ -689,7 +926,7 @@ describe("counting the writer's words", () => {
     for (const e of ["input.type", "input.paste", "input", "delete.backward", "delete.cut", "move.drop", "undo", "redo", "inkwell.block-key"]) {
       expect(countsAsWriting(e)).toBe(true);
     }
-    for (const e of [undefined, "", "inkwell.block-mode", "select.pointer", "inputs", "set"]) expect(countsAsWriting(e)).toBe(false);
+    for (const e of [undefined, "", "inkwell.block-revision", "select.pointer", "inputs", "set"]) expect(countsAsWriting(e)).toBe(false);
   });
 
   it("typing in a block reports the words added", () => {
@@ -722,14 +959,14 @@ describe("counting the writer's words", () => {
     expect(t.settle(() => note(words(407)))).toEqual({ sourcePath: P, words: 2 });
   });
 
-  it("switching a block to review isn't counted", () => {
+  it("keeping a revision isn't counted", () => {
     const t = new BlockWordTally();
     const before = note(words(200));
     expect(t.edit(false, P, () => before)).toBeNull();
     t.edit(true, P, () => before);
-    // A mode switch adds the first-draft comment; its words are never block words.
+    // A new revision adds a comment below the block; its words are never block words.
     expect(t.edit(false, P, () => before)).toBeNull();
-    expect(t.settle(() => before + "\n%% writing-block first-draft review\n" + words(200) + "\n%%")).toBeNull();
+    expect(t.settle(() => before + "\n%% writing-block shows current %%\n%% writing-block revision 1 2026-11-12\n" + words(200) + "\n%%")).toBeNull();
   });
 
   it("an editor with no note reports nothing", () => {
@@ -743,7 +980,7 @@ describe("counting the writer's words", () => {
 describe("the word count tool", () => {
   const block = (text: string) => findBlocks(text)[0]!;
 
-  it("counts the words in a block that was never reviewed", () => {
+  it("counts the words in a block with nothing kept", () => {
     expect(wordCountLabel(block("> [!writing] Opening\n> I have come back before.\n>\n> Again."))).toEqual({
       text: "6 words",
       label: "6 words in this block",
@@ -752,17 +989,16 @@ describe("the word count tool", () => {
     expect(wordCountLabel(block("> [!writing]\n> ")).text).toBe("0 words");
   });
 
-  it("a reviewed block shows its words and the change since the first draft", () => {
-    const reviewedWith = (mode: BlockMode, now: string, first: string) =>
-      block(["> [!writing]", `> ${now}`, "", `%% writing-block first-draft ${mode}`, first, "%%"].join("\n"));
-    expect(wordCountLabel(reviewedWith("review", "I have come back before, twice.", "I have been here."))).toEqual({
+  it("a block shows its words and the change since the revision before", () => {
+    const with2 = (now: string, before: string, shows = "current") => block(withKept(now, [[1, "2026-11-12", "", before]], shows));
+    expect(wordCountLabel(with2("I have come back before, twice.", "I have been here."))).toEqual({
       text: "6 words (+2)",
-      label: "6 words now, 4 words in the first draft",
+      label: "6 words in revision 2, 4 words in revision 1",
     });
-    expect(wordCountLabel(reviewedWith("edited", "Back.", "I have been here.")).text).toBe("1 word (−3)");
-    expect(wordCountLabel(reviewedWith("review", "Same four words here.", "Four words were here.")).text).toBe("4 words (±0)");
-    // Draft mode after review shows the first draft, so it counts that.
-    expect(wordCountLabel(reviewedWith("writing", "Back.", "I have been here."))).toEqual({ text: "4 words", label: "4 words in the first draft" });
+    expect(wordCountLabel(with2("Back.", "I have been here.")).text).toBe("1 word (−3)");
+    expect(wordCountLabel(with2("Same four words here.", "Four words were here.")).text).toBe("4 words (±0)");
+    // Showing revision 1 counts it, and there's nothing before it.
+    expect(wordCountLabel(with2("Back.", "I have been here.", "1"))).toEqual({ text: "4 words", label: "4 words in revision 1" });
   });
 });
 
@@ -795,21 +1031,16 @@ describe("block types and options", () => {
   });
 
   it("a plain block with a kept first draft is a revision block", () => {
-    const text = "> [!writing]\n> Revised.\n\n%% writing-block first-draft review\nFirst.\n%%\n";
-    expect(findBlocks(text)[0]).toMatchObject({ type: "revision", mode: "review", firstDraft: { text: "First." } });
+    expect(findBlocks(legacy("review"))[0]).toMatchObject({ type: "revision", shows: "current", changes: true, revisions: [{ text: "I have been here before." }] });
+    expect(findBlocks(reviewed())[0]?.type).toBe("revision");
   });
 
-  it("a free-write block is always drafting and keeps no first draft", () => {
+  it("a free-write block keeps no revisions", () => {
     const [b] = findBlocks("> [!writing|timer]\n> One.\n>\n> Two.");
-    expect(b).toMatchObject({ type: "freewrite", mode: "writing", firstDraft: null, text: "One.\n\nTwo." });
+    expect(b).toMatchObject({ type: "freewrite", revisions: [], run: null, text: "One.\n\nTwo." });
     expect(drafting(b!)).toBe(true);
     expect(stillWriting(b!)).toBe(true);
     expect(stillWriting(findBlocks("> [!writing]\n> Untimed.")[0]!)).toBe(false);
-  });
-
-  it("switching a free-write block's mode changes nothing", () => {
-    const text = "> [!writing]\n> Free.";
-    for (const mode of ["review", "edited", "writing"] as const) expect(switchTo(text, mode)).toBe(text);
   });
 
   it("builds each kind's header, with the type before timer", () => {

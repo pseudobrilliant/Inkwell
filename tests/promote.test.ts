@@ -5,7 +5,6 @@ import { Notice } from "./helpers/obsidian";
 vi.mock("../src/modals", () => ({ askForm: vi.fn(async () => ({ target: "60000" })), pick: vi.fn() }));
 
 import { promoteToLongForm, splitScenes } from "../src/promote";
-import { snapshotDraft } from "../src/revisions";
 import { storyFromFolder } from "../src/stories";
 import { findBlocks } from "../src/writingblocks";
 import { fakePlugin, FakeApp } from "./helpers/fake-app";
@@ -127,20 +126,20 @@ describe("promoteToLongForm", () => {
 
   it("scenes hold only current text, and the original draft is archived first", async () => {
     const draftText =
-      "---\ntype: draft\nversion: 2\n---\n> [!writing]\n> The boat sat.\n> ***\n> Then the sea came back.\n\n%% writing-block first-draft edited\nA first try.\n***\nNever kept.\n# Old heading\nGone.\n%%\n";
+      "---\ntype: draft\nversion: 2\n---\n> [!writing]\n> The boat sat.\n> ***\n> Then the sea came back.\n\n%% writing-block shows 1 changes %%\n%% writing-block revision 1 2026-11-12\nA first try.\n***\nNever kept.\n# Old heading\nGone.\n%%\n%% writing-block revision 2 2026-11-20 Second\nAlso ***\n## gone.\n%%\n";
     const plugin = fakePlugin(storyVault(draftText));
     const { app } = plugin;
     await promoteToLongForm(plugin, storyFromFolder(plugin, app.folder(STORY)));
 
     const scenes = app.paths().filter((p) => p.includes("/Scenes/"));
     expect(scenes).toHaveLength(2);
-    // Each scene holds one writing block of current text, with no first draft.
-    expect(scenes.map((p) => findBlocks(app.textOf(p) ?? "").map((b) => [b.text, b.firstDraft]))).toEqual([
-      [["The boat sat.", null]],
-      [["Then the sea came back.", null]],
+    // Each scene holds one writing block of current text, with no kept revisions.
+    expect(scenes.map((p) => findBlocks(app.textOf(p) ?? "").map((b) => [b.text, b.revisions.length, b.run]))).toEqual([
+      [["The boat sat.", 0, null]],
+      [["Then the sea came back.", 0, null]],
     ]);
     const sceneText = scenes.map((p) => app.textOf(p) ?? "").join("\n");
-    expect(sceneText).not.toMatch(/first try|Never kept|Old heading|%%/);
+    expect(sceneText).not.toMatch(/first try|Never kept|Old heading|Also|gone|%%/);
     expect(app.textOf("03 - Projects/Tide/Archive/Tide - Draft.md")).toBe(draftText);
   });
 
@@ -170,17 +169,5 @@ describe("promoteToLongForm", () => {
     await promoteToLongForm(plugin, storyFromFolder(plugin, plugin.app.folder(STORY)));
     expect(plugin.app.paths()).toEqual(before);
     expect(Notice.messages.at(-1)).toMatch(/already exists/);
-  });
-});
-
-describe("snapshotDraft", () => {
-  it("saves the draft to Archive as its version and bumps the working draft", async () => {
-    const plugin = fakePlugin(storyVault());
-    const { app } = plugin;
-    await snapshotDraft(plugin, storyFromFolder(plugin, app.folder(STORY)));
-
-    expect(app.fmOfPath(`${STORY}/Archive/Tide - Draft v2.md`)).toMatchObject({ type: "draft", version: 2 });
-    expect(app.textOf(`${STORY}/Archive/Tide - Draft v2.md`)).toContain("The boat sat.");
-    expect(app.fmOfPath(`${STORY}/Tide - Draft.md`)).toMatchObject({ version: 3 });
   });
 });

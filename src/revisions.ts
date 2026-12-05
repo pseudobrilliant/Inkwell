@@ -1,49 +1,81 @@
-import { moment, Notice, TFile, TFolder } from "obsidian";
+/**
+ * A short story's revisions: the kept revisions of its draft's revision block (ADR 0009). They replace whole-draft
+ * snapshots in `Archive/`; snapshot notes already there are left as they are.
+ */
+import { Notice, type App, type TFile } from "obsidian";
 import type InkwellPlugin from "./main";
 import type { Story } from "./stories";
-import { createNote, uniquePath, fmOf, type Frontmatter, fmStr } from "./util";
+import { blockHost } from "./blockhost";
+import { findBlocks, revisionLabel, type RevisionAction, type WritingBlock } from "./writingblocks";
 import { countWords } from "./wordcount";
+import { reviseInFile } from "./writingblocktoolbar";
 
-export interface Revision {
-  file: TFile;
-  version: number;
+export interface DraftRevision {
+  /** The kept revision's index in its block, or "current". */
+  index: number | "current";
+  number: number;
+  /** "Revision 2 · 2026-11-20 · Tighter ending", or "Revision 3 · current". */
+  label: string;
   words: number;
-  date: string;
+  /** The draft's block shows this revision. */
+  shown: boolean;
 }
 
-/** Save the current draft as "<Draft> vN" in Archive/ and bump the working draft to vN+1.
- *  The working draft keeps its name, so links and its word log history stay attached. */
-export async function snapshotDraft(plugin: InkwellPlugin, story: Story): Promise<void> {
+/** A block's revisions as the story panel lists them: oldest first, the current one last. */
+export function revisionRows(block: WritingBlock): DraftRevision[] {
+  const rows: DraftRevision[] = block.revisions.map((r, index) => ({
+    index,
+    number: r.number,
+    label: revisionLabel(r),
+    words: countWords(r.text),
+    shown: block.shows === index,
+  }));
+  rows.push({
+    index: "current",
+    number: block.current,
+    label: `Revision ${block.current} · current`,
+    words: countWords(block.text),
+    shown: block.shows === "current",
+  });
+  return rows;
+}
+
+/** The draft's first revision block, which holds the story's revisions, or null when it has none. */
+export async function draftBlock(app: App, draft: TFile): Promise<WritingBlock | null> {
+  return findBlocks(await app.vault.cachedRead(draft)).find((b) => b.type === "revision") ?? null;
+}
+
+/** The story's revisions, or an empty list when its draft has no revision block. */
+export async function draftRevisions(app: App, draft: TFile): Promise<DraftRevision[]> {
+  const block = await draftBlock(app, draft);
+  return block ? revisionRows(block) : [];
+}
+
+/** Act on the draft's revision block, as its toolbar would. Returns whether the draft changed. */
+async function reviseDraft(plugin: InkwellPlugin, story: Story, action: RevisionAction): Promise<boolean> {
   const { app } = plugin;
   const draft = story.draft;
   if (!draft) {
     new Notice("This story has no draft yet.");
-    return;
+    return false;
   }
-  const v = Number(fmOf(app, draft)?.version) || 1;
-  const path = uniquePath(app, `${story.folder.path}/Archive`, `${draft.basename} v${v}`);
-  const text = await app.vault.read(draft);
-  await createNote(app, path, text, { version: v, snapshot: moment().format("YYYY-MM-DD") });
-  await app.fileManager.processFrontMatter(draft, (fm: Frontmatter) => (fm.version = v + 1));
-  new Notice(`Saved v${v} to Archive — now on v${v + 1}`);
+  // Read fresh, not cached: the block is checked against the note again as it's changed.
+  const block = findBlocks(await app.vault.read(draft)).find((b) => b.type === "revision");
+  if (!block) {
+    new Notice("This draft has no revision block to keep revisions in.");
+    return false;
+  }
+  return (await reviseInFile(app, draft, block.start, block, action, blockHost(plugin))) !== null;
 }
 
-/** Archived snapshots of this story's draft, oldest first. */
-export async function listRevisions(plugin: InkwellPlugin, story: Story): Promise<Revision[]> {
-  const { app } = plugin;
-  const archive = app.vault.getAbstractFileByPath(`${story.folder.path}/Archive`);
-  if (!(archive instanceof TFolder)) return [];
-  const out: Revision[] = [];
-  for (const f of archive.children) {
-    if (!(f instanceof TFile) || f.extension !== "md") continue;
-    const fm = fmOf(app, f);
-    if (fm?.type !== "draft" || !fm?.snapshot) continue;
-    out.push({
-      file: f,
-      version: Number(fm.version) || 0,
-      words: countWords(await app.vault.cachedRead(f)),
-      date: fmStr(fm.snapshot),
-    });
-  }
-  return out.sort((a, b) => a.version - b.version);
+/** "New revision" from the story panel: keep the draft's current text as a revision. */
+export async function keepDraftRevision(plugin: InkwellPlugin, story: Story): Promise<boolean> {
+  const kept = await reviseDraft(plugin, story, { kind: "new" });
+  if (kept) new Notice("Kept a new revision of the draft.");
+  return kept;
+}
+
+/** Show one of the draft's revisions in its block (a row in the story panel). */
+export async function showDraftRevision(plugin: InkwellPlugin, story: Story, index: number | "current"): Promise<boolean> {
+  return reviseDraft(plugin, story, { kind: "show", index });
 }

@@ -55,7 +55,7 @@ describe("exerciseBecameStory", () => {
 
   it("a story starts from the block's current text", async () => {
     const withBlock = note(
-      "## Work\n> [!writing]\n> The boat came back.\n> Then the sea.\n\n%% writing-block first-draft edited\nThe boat sat.\n***\nOld ending.\n%%\n\n## Reflection\nGood."
+      "## Work\n> [!writing|revision]\n> The boat came back.\n> Then the sea.\n\n%% writing-block shows current %%\n%% writing-block revision 1 2026-11-12\nThe boat sat.\n***\nOld ending.\n%%\n%% writing-block revision 2 2026-11-20\nThe boat, again.\n%%\n\n## Reflection\nGood."
     );
     expect(workSection(withBlock)).toBe("The boat came back.\nThen the sea.");
     const app = new FakeApp().seed({ [EX]: withBlock });
@@ -63,8 +63,8 @@ describe("exerciseBecameStory", () => {
     const draft = app.textOf("02 - Stories/Low Tide/Low Tide - Draft.md") ?? "";
     const blocks = findBlocks(draft);
     expect(blocks).toHaveLength(1);
-    expect(blocks[0]).toMatchObject({ text: "The boat came back.\nThen the sea.", firstDraft: null, type: "revision", timer: false });
-    expect(draft).not.toMatch(/first-draft|The boat sat|Old ending/);
+    expect(blocks[0]).toMatchObject({ text: "The boat came back.\nThen the sea.", revisions: [], run: null, type: "revision", timer: false });
+    expect(draft).not.toMatch(/writing-block|The boat sat|Old ending|again/);
     expect(app.textOf(EX)?.endsWith("## Reflection\nGood.")).toBe(true);
   });
 });

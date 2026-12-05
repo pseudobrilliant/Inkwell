@@ -7,7 +7,7 @@ import { countWords } from "./wordcount";
 import { findBlocks } from "./writingblocks";
 import { renderHeatmap } from "./wordblocks";
 import { hasWritingBlock, putInWritingBlock } from "./blockhost";
-import { listRevisions, snapshotDraft } from "./revisions";
+import { draftRevisions, keepDraftRevision, showDraftRevision } from "./revisions";
 import { formatProgress, listStories, newCodexNote, Story, storyForFile, storyFromFolder, storyProgress } from "./stories";
 
 export const STORY_VIEW = "inkwell-story";
@@ -119,7 +119,7 @@ export class StoryView extends ItemView {
     const btn = this.actions(el);
     if (draft) btn("Write", "pencil", () => this.open(draft), true);
     if (story.hub) btn("Hub", "file-text", () => this.open(story.hub!));
-    if (draft) btn("Snapshot", "history", () => snapshotDraft(plugin, story));
+    if (draft) btn("New revision", "copy-plus", () => keepDraftRevision(plugin, story));
     btn("Promote", "arrow-up-right", () => promoteToLongForm(plugin, story));
 
     // Cast & places
@@ -134,24 +134,24 @@ export class StoryView extends ItemView {
     const notes = this.filesUnder(`${story.folder.path}/Notes`);
     if (notes.length) this.fileList(el, "Notes", notes);
 
-    // Revisions
-    const revs = await listRevisions(plugin, story);
-    if (revs.length) {
+    // Revisions: the draft block's kept revisions, then the current one. A row opens the draft showing it.
+    const revs = draft ? await draftRevisions(this.app, draft) : [];
+    if (draft && revs.length > 1) {
       const sec = el.createDiv({ cls: "inkwell-story-section" });
       sec.createDiv({ cls: "inkwell-label", text: "Revisions" });
       const list = sec.createEl("ul", { cls: "inkwell-revisions" });
       let prev: number | null = null;
-      const row = (label: string, words: number, file: TFile | null) => {
+      for (const r of revs) {
         const li = list.createEl("li");
-        const a = li.createEl("a", { text: label });
-        if (file) a.onclick = () => this.open(file);
-        const delta = prev === null ? "" : ` (${words - prev >= 0 ? "+" : ""}${(words - prev).toLocaleString()})`;
-        li.appendText(` — ${words.toLocaleString()} words${delta}`);
-        prev = words;
-      };
-      for (const r of revs) row(`v${r.version} · ${r.date}`, r.words, r.file);
-      const cur = Number(fm && draft ? fmOf(this.app, draft)?.version : 0) || revs.length + 1;
-      row(`v${cur} · current`, p.words, draft);
+        if (r.shown) li.addClass("is-shown");
+        const a = li.createEl("a", { text: r.label });
+        a.onclick = () => {
+          void showDraftRevision(plugin, story, r.index).then(() => this.open(draft));
+        };
+        const delta = prev === null ? "" : ` (${r.words - prev >= 0 ? "+" : ""}${(r.words - prev).toLocaleString()})`;
+        li.appendText(` — ${r.words.toLocaleString()} words${delta}`);
+        prev = r.words;
+      }
     }
 
     // Writing days for this draft

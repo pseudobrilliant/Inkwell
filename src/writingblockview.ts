@@ -9,13 +9,15 @@ import {
   diffSegments,
   findBlocks,
   plainParagraphs,
+  previousText,
   reviewParagraphs,
+  shownText,
+  showsKept,
   withLineBreaks,
-  type BlockMode,
   type ReviewSpan,
   type WritingBlock,
 } from "./writingblocks";
-import { renderToolbar, switchInFile, type WritingBlockHost } from "./writingblocktoolbar";
+import { renderToolbar, reviseInFile, type WritingBlockHost } from "./writingblocktoolbar";
 
 /** Obsidian's rendering of each block's content, split into paragraphs, set aside while Inkwell draws its own. */
 const obsidianContent = new WeakMap<HTMLElement, Node[]>();
@@ -57,29 +59,30 @@ function splitParagraphs(content: HTMLElement, kinds: boolean[][] | null): void 
 }
 
 /**
- * Draw a rendered block's text for its mode: the changes since the first draft (Review), the first draft itself
- * (Draft, once reviewed), or Obsidian's own rendering of the current text (Edited, or never reviewed).
- * Obsidian doesn't redraw a callout when only the comment below it changes, so this is called on every mode switch.
+ * Draw a rendered block's text for the revision it shows: with edits shown, the changes since the revision before it;
+ * a kept revision, clean; or Obsidian's own rendering of the current text.
+ * Obsidian doesn't redraw a callout when only the comments below it change, so this is called on every switch.
  * `block` is null when the block's source isn't known: Obsidian's rendering is then split without line-break info.
  */
 export function drawBlockBody(callout: HTMLElement, block: WritingBlock | null): void {
   const content = callout.querySelector<HTMLElement>(":scope > .callout-content");
   if (!content) return;
-  let kept = obsidianContent.get(content);
-  if (!kept) {
+  let own = obsidianContent.get(content);
+  if (!own) {
     splitParagraphs(content, block ? breakKinds(block) : null);
-    kept = Array.from(content.childNodes);
-    obsidianContent.set(content, kept);
+    own = Array.from(content.childNodes);
+    obsidianContent.set(content, own);
   }
-  const fd = block?.firstDraft;
+  const kept = block !== null && showsKept(block);
+  const previous = block?.changes ? previousText(block) : null;
   let paras: ReviewSpan[][] | null = null;
-  if (block && fd && block.mode === "review") paras = reviewParagraphs(diffSegments(fd.text, block.text));
-  else if (block && fd && block.mode === "writing") paras = plainParagraphs(fd.text);
-  callout.toggleClass("inkwell-wb-locked", !!fd && block?.mode === "writing");
-  callout.toggleClass("inkwell-wb-reviewing", !!fd && block?.mode === "review");
+  if (block && previous !== null) paras = reviewParagraphs(diffSegments(previous, shownText(block)));
+  else if (block && kept) paras = plainParagraphs(shownText(block));
+  callout.toggleClass("inkwell-wb-locked", kept);
+  callout.toggleClass("inkwell-wb-reviewing", previous !== null);
   content.empty();
   if (!paras) {
-    content.append(...kept);
+    content.append(...own);
     return;
   }
   for (const lines of withLineBreaks(paras)) {
@@ -115,22 +118,24 @@ export function registerWritingBlockView(plugin: Plugin, host: WritingBlockHost)
         continue;
       }
       callout.addClass("inkwell-wb-has-toolbar");
-      const draw = (mode: BlockMode) => {
+      // Obsidian may not redraw the callout when only the comments below it change, so it's redrawn from the note.
+      const draw = (shown: WritingBlock) => {
         callout.find(":scope > .inkwell-wb-toolbar")?.remove();
-        drawBlockBody(callout, { ...block, mode });
+        drawBlockBody(callout, shown);
         const bar = renderToolbar(
           callout,
-          { ...block, mode },
-          (picked) => {
-            void switchInFile(plugin.app, file, block.start, block.text, picked, host).then((done) => {
-              if (done) draw(picked);
+          shown,
+          (action) => {
+            void reviseInFile(plugin.app, file, shown.start, shown, action, host).then((after) => {
+              const next = after === null ? undefined : findBlocks(after).find((b) => b.start === shown.start);
+              if (next) draw(next);
             });
           },
-          { sourcePath: ctx.sourcePath, tools: host.tools }
+          { sourcePath: ctx.sourcePath, tools: host.tools, app: plugin.app }
         );
         callout.prepend(bar);
       };
-      draw(block.mode);
+      draw(block);
     }
   });
 }

@@ -1,6 +1,6 @@
 # 0006. Writing blocks are callouts, with the first draft in a comment
 
-- **Status:** accepted
+- **Status:** superseded by [0009](0009-block-revisions-are-numbered-comments.md)
 - **Date:** 2026-11-25
 - **Specs:** writing-blocks
 

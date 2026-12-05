@@ -110,7 +110,6 @@ export async function createShortStory(
   const draft = await createNote(app, `${folder}/${title} - Draft.md`, draftText, {
     type: "draft",
     project: `[[${title}]]`,
-    version: 1,
   });
   if (opts.open !== false) await app.workspace.getLeaf(false).openFile(hub);
   const f = app.vault.getFolderByPath(folder);

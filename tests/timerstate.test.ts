@@ -100,7 +100,7 @@ describe("writing timer state", () => {
 describe("timing by block", () => {
   const block = "> [!writing|revision timer]\n> Draft words.";
   const exercise = `## Prompt\nWrite about rain.\n\n${block}\n\n## Reflection\nIt went well.`;
-  const reviewed = (mode: string) => `> [!writing|revision timer]\n> Revised.\n\n%% writing-block first-draft ${mode}\nFirst.\n%%`;
+  const reviewed = (shows: string) => `> [!writing|revision timer]\n> Revised.\n\n%% writing-block shows ${shows} %%\n%% writing-block revision 1 2026-11-12\nFirst.\n%%`;
   const freewrite = "> [!writing|timer]\n> Free words.";
   const at = (text: string, s: string) => text.indexOf(s);
 
@@ -112,8 +112,11 @@ describe("timing by block", () => {
     expect(T.countsAsTyping(how, exercise, at(exercise, "[!writing|revision timer]"))).toBe(false);
   });
 
-  it("typing in a reviewed block is not drafting", () => {
-    const text = `${reviewed("review")}\n\n${block}`;
+  it("typing in a block showing a kept revision doesn't count", () => {
+    // A block showing its current revision is written in, whatever it has kept; one showing a kept revision is read-only.
+    const current = reviewed("current changes");
+    expect(T.countsAsTyping("block", current, at(current, "Revised."))).toBe(true);
+    const text = `${reviewed("1")}\n\n${block}`;
     const how = T.timing("exercise", text);
     expect(T.countsAsTyping(how, text, at(text, "Revised."))).toBe(false);
     expect(T.countsAsTyping(how, text, at(text, "Draft words."))).toBe(true);
@@ -185,7 +188,7 @@ describe("timing by block", () => {
 
   it("the goal applies only while a timed revision block is being drafted", () => {
     expect(T.goalFor("exercise", 10, `${block}\n\n${freewrite}`)).toBe(10);
-    expect(T.goalFor("exercise", 10, `${reviewed("review")}\n\n${freewrite}`)).toBe(0);
+    expect(T.goalFor("exercise", 10, `${reviewed("current changes")}\n\n${freewrite}`)).toBe(0);
     expect(T.goalFor("exercise", 10, freewrite)).toBe(0);
     expect(T.goalFor("exercise", 10, "> [!writing|revision]\n> Untimed.")).toBe(0);
     expect(T.goalFor("journal", 10, block)).toBe(0);
@@ -212,10 +215,11 @@ describe("timing by block", () => {
     expect(T.startsOnTyping(T.pause(running, "user", t0 + MIN), "Journal.md", "block", text, pos, true)).toBe(false);
   });
 
-  it("an exercise whose blocks are all reviewed has nothing to draft", () => {
-    expect(T.hasDraftLeft(reviewed("edited"))).toBe(false);
-    expect(T.hasDraftLeft(`${reviewed("writing")}\n\n${reviewed("review")}`)).toBe(false);
-    expect(T.hasDraftLeft(`${reviewed("edited")}\n\n${block}`)).toBe(true);
+  it("an exercise whose timed blocks all show kept revisions has nothing to write", () => {
+    expect(T.hasDraftLeft(reviewed("1"))).toBe(false);
+    expect(T.hasDraftLeft(`${reviewed("1")}\n\n${reviewed("1 changes")}`)).toBe(false);
+    expect(T.hasDraftLeft(reviewed("current"))).toBe(true);
+    expect(T.hasDraftLeft(`${reviewed("1")}\n\n${block}`)).toBe(true);
     expect(T.hasDraftLeft(exercise)).toBe(true);
   });
 
@@ -227,12 +231,12 @@ describe("timing by block", () => {
     expect(T.goalProgress(T.typed(T.armed("Ex.md", 0), t0), t0 + 5 * MIN)).toBeNull();
   });
 
-  it("a first review stops the note's timer, and re-arms it while a block is still in draft", () => {
+  it("a kept revision stops the note's timer, and re-arms it for the next pass", () => {
     const s = T.typed(T.armed("Ex.md", 10), t0);
-    expect(T.afterFirstReview(s, "Ex.md", reviewed("review"), 0)).toEqual({ log: true, rearmGoal: null });
-    expect(T.afterFirstReview(s, "Ex.md", `${reviewed("review")}\n\n${block}`, 10)).toEqual({ log: true, rearmGoal: 10 });
-    expect(T.afterFirstReview(s, "Ex.md", `${reviewed("review")}\n\n${freewrite}`, 0)).toEqual({ log: true, rearmGoal: 0 });
-    expect(T.afterFirstReview(s, "Other.md", reviewed("review"), 10)).toEqual({ log: false, rearmGoal: null });
-    expect(T.afterFirstReview(null, "Ex.md", reviewed("review"), 10)).toEqual({ log: false, rearmGoal: null });
+    expect(T.afterRevisionKept(s, "Ex.md", reviewed("current"), 0)).toEqual({ log: true, rearmGoal: 0 });
+    expect(T.afterRevisionKept(s, "Ex.md", `${reviewed("current")}\n\n${block}`, 10)).toEqual({ log: true, rearmGoal: 10 });
+    expect(T.afterRevisionKept(s, "Ex.md", "> [!writing|revision]\n> Untimed.", 0)).toEqual({ log: true, rearmGoal: null });
+    expect(T.afterRevisionKept(s, "Other.md", reviewed("current"), 10)).toEqual({ log: false, rearmGoal: null });
+    expect(T.afterRevisionKept(null, "Ex.md", reviewed("current"), 10)).toEqual({ log: false, rearmGoal: null });
   });
 });
