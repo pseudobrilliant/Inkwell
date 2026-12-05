@@ -44,9 +44,10 @@ Inkwell helps you organize and write projects, but it stops short of publishing 
 
 ### Feeding the well (resources)
 - **Capture a resource:** in quick capture, pick a kind under **Feed the well** (poem, story, essay, article, book, class, or other for videos, podcasts and sites), then fill in its short form. Each kind asks for what fits it: a poem asks for the poet and lets you paste the poem itself, an article for the author and site, a class for the class name, teacher, where, and its start and end dates. Only the title is really needed. Enter moves to the next field and ⌘/Ctrl+Enter saves. It goes straight to `05 - Resources` as `to-do`, with a link back to the note you were in, so you can capture one or two things from an email and keep reading. **Capture a resource** opens the popup on a resource kind.
-- **Resource template:** every resource note lists its source and ends with **Try This**, and in between it gets a few sections that suit its kind. A poem or story gets a reflection and take aways, an essay take aways, an article key ideas, quotes, and what you'll use. A book gets notes, reflections, quotes, and take aways. A class gets sessions, assignments, readings and handouts, and take aways. Put a `Resource - Poem.md` (or `Book`, `Article`…) note next to the resource template to use a different one for that kind.
+- **Resource template:** every resource note lists its source, then **Try This**, then **Prompts** (a table of the prompts you made from it), and in between it gets a few sections that suit its kind. A poem or story gets a reflection and take aways, an essay take aways, an article key ideas, quotes, and what you'll use. A book gets notes, reflections, quotes, and take aways. A class gets sessions, assignments, readings and handouts, and take aways. Put a `Resource - Poem.md` (or `Book`, `Article`…) note next to the resource template to use a different one for that kind. Resource notes made before the Prompts section was added don't have it; Obsidian's backlinks still show their prompts.
 - **Resources table:** a Bases table of what to read, grouped by status, plus everything you've saved.
 - **Exercise from a resource:** start a timed exercise that responds to or imitates a resource (the open one, or one you pick). Its **Try This** section becomes the prompt.
+- **Prompt from a resource:** keep a question a resource gives you as a prompt for later (the open resource, or one you pick). The prompt is filled in from **Try This**, on one line, and you can change it. The prompt note links back to the resource (`resource:`), and any exercise you start from it links to the resource too.
 
 ### Writing blocks
 A writing block is a box for the writing itself, apart from the prompt, goal and notes around it. It looks like a typed page: a typewriter font, each paragraph indented like a tab. You can use one in any note. There are two kinds, and either can be timed:
@@ -72,7 +73,7 @@ A writing block is a box for the writing itself, apart from the prompt, goal and
 
 ### Practice
 - **Today's journal:** opens or creates today's journal entry, with sections for Daily Goals; Ideas, Observations, Reflections; Journal Notes (a timed free-write block); Writing; and **Words Written today**, which lists what you wrote that day.
-- **Prompts:** one small note per prompt, tracking how often and how recently you've used it, with a sortable Prompts table.
+- **Prompts:** one small note per prompt, tracking how often and how recently you've used it, with a sortable Prompts table. A prompt made with **Prompt from a resource** links to its resource, and an exercise from it links to both.
 - **Random prompt:** picks the prompts you've used least and longest ago first.
 - **Prompt of the day:** appears in the journal and on Home.
 - **Exercises:** start an exercise from a prompt with a time goal. Its Work section starts with a timed revision block and its Reflection with a timed free-write block.

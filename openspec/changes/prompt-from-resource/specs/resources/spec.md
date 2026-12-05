@@ -39,7 +39,7 @@ Test: tests/resources.test.ts › "exercise from the open resource uses its Try 
 - **WHEN** the writer runs "Exercise from a resource" with no resource open
 - **THEN** Inkwell shows a notice that there are no resources yet, and creates nothing
 
-Test: none yet
+Test: tests/resources.test.ts › "with no resources, shows a notice and creates nothing"
 
 ### Requirement: Prompt from a resource
 WHEN the writer runs "Prompt from a resource" (a command, and an entry in the **New…** picker), Inkwell SHALL use the open note if it is a resource, or else ask the writer to pick one, then ask for the prompt text and optional tags. The text SHALL be filled in with the resource's Try This text on one line when Try This has text, and left empty otherwise. The prompt text is required.
@@ -63,7 +63,7 @@ Test: tests/resources.test.ts › "prompt from a resource with an empty Try This
 - **WHEN** the writer runs "Prompt from a resource"
 - **THEN** Inkwell asks the writer to pick a resource, in progress first, then to-do, then newest
 
-Test: none yet
+Test: tests/resources.test.ts › "with no resource open, asks for one: in progress first, then to-do, then newest"
 
 #### Scenario: The writer cancels
 - **WHEN** the writer closes the pick or the form without saving

@@ -8,6 +8,7 @@ import type InkwellPlugin from "./main";
 import { createExercise } from "./exercise";
 import { logCaptureInJournal } from "./journal";
 import { pick } from "./modals";
+import { newPrompt } from "./prompts";
 import { loadTemplate, render } from "./templates";
 import { cleanName, createNote, ensureFolder, fmOf, fmStr, sectionText, uniquePath } from "./util";
 
@@ -279,32 +280,56 @@ export function listResources(plugin: InkwellPlugin): TFile[] {
     .sort((a, b) => rank(a) - rank(b) || b.stat.ctime - a.stat.ctime);
 }
 
+/**
+ * The text of a resource note's Try This section, without the template's hint comments (%% … %%),
+ * so an untouched section counts as empty. "" when there's no section or nothing in it.
+ */
+export function tryThisText(noteText: string): string {
+  return (sectionText(noteText, "Try This") ?? "").replace(/%%[\s\S]*?%%/g, "").trim();
+}
+
+/** Text on one line: runs of whitespace, newlines included, become one space. */
+export function oneLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** The resource to work from: the open note if it's a resource, or one the writer picks. Null if cancelled. */
+export async function pickResource(plugin: InkwellPlugin, placeholder = "Pick a resource"): Promise<TFile | null> {
+  const { app } = plugin;
+  const active = app.workspace.getActiveFile();
+  if (isResource(plugin, active)) return active;
+  const all = listResources(plugin);
+  if (!all.length) {
+    new Notice('No resources yet. Use "Inkwell: Capture a resource" to add one.');
+    return null;
+  }
+  return pick(app, all, (f) => {
+    const fm = fmOf(app, f);
+    const kind = resourceKind(fm?.kind);
+    const author = fmStr(fm?.author) || fmStr(fm?.teacher);
+    return [f.basename, author, kind ? RESOURCE_LABELS[kind] : ""].filter(Boolean).join(" · ");
+  }, placeholder);
+}
+
 /** Start a timed exercise that responds to or imitates a resource (the open one, or one you pick). */
 export async function exerciseFromResource(plugin: InkwellPlugin): Promise<void> {
   const { app } = plugin;
-  const active = app.workspace.getActiveFile();
-  let file: TFile | null = isResource(plugin, active) ? active : null;
-  if (!file) {
-    const all = listResources(plugin);
-    if (!all.length) {
-      new Notice('No resources yet. Use "Inkwell: Capture a resource" to add one.');
-      return;
-    }
-    file = await pick(app, all, (f) => {
-      const fm = fmOf(app, f);
-      const kind = resourceKind(fm?.kind);
-      const author = fmStr(fm?.author) || fmStr(fm?.teacher);
-      return [f.basename, author, kind ? RESOURCE_LABELS[kind] : ""].filter(Boolean).join(" · ");
-    }, "Pick a resource");
-    if (!file) return;
-  }
+  const file = await pickResource(plugin);
+  if (!file) return;
   const fm = fmOf(app, file);
   const author = fmStr(fm?.author) || fmStr(fm?.teacher);
   const source = `[[${file.basename}]]${author ? ` by ${author}` : ""}`;
-  // Without the template's hint comments (%% … %%), so an untouched section counts as empty.
-  const tryThis = sectionText(await app.vault.read(file), "Try This")?.replace(/%%[\s\S]*?%%/g, "").trim();
+  const tryThis = tryThisText(await app.vault.read(file));
   const text = tryThis ? `${tryThis}\n\nFrom ${source}` : `Respond to or imitate ${source}.`;
   await createExercise(plugin, null, { text, resource: file });
+}
+
+/** Keep a question a resource gives you as a prompt that links back to it, its text filled in from Try This. */
+export async function promptFromResource(plugin: InkwellPlugin): Promise<TFile | null> {
+  const file = await pickResource(plugin);
+  if (!file) return null;
+  const text = oneLine(tryThisText(await plugin.app.vault.read(file)));
+  return newPrompt(plugin, { text, resource: file });
 }
 
 /** Open the resources table (a Bases file in the resources folder), creating it the first time. */

@@ -41,7 +41,7 @@
 filters:
   and:
     - type == "prompt"
-    - <prompts that link here>
+    - resource == this
 views:
   - type: table
     name: Prompts
@@ -68,10 +68,10 @@ Bases keeps it current, it works on mobile, and the resource note is never rewri
 
 ## Risks / Trade-offs
 
-- [The embedded table's link filter depends on how Bases matches a frontmatter link against the embedding note] → check it by hand in Obsidian before settling the template (see Open Questions). The spec only says the table lists prompts that link to the note, so the filter's form can change without changing the spec.
+- [The embedded table's link filter depends on how Bases matches a frontmatter link against the embedding note] → settled from Obsidian's Bases docs (see Open Questions) and checked by hand in task 5.3. The spec only says the table lists prompts that link to the note, so the filter's form can change without changing the spec.
 - [Prompts made from older resources don't show in a Prompts section, because those notes don't have one] → backlinks still show them, and the writer can paste the section in. Existing notes aren't rewritten on purpose.
 - [A Try This written as several lines becomes one line in the prompt form] → the writer sees and can edit it before saving; a one-line prompt is what Random prompt and Prompt of the day show anyway.
 
 ## Open Questions
 
-- The exact Bases filter for "prompts whose `resource:` links to this note": `file.hasLink(this.file)` (any link from the prompt to the resource) or a comparison on `note.resource` against `this`. Pick the one that works in Obsidian 1.13 during implementation; either meets the spec.
+None left. The link filter is `resource == this`: Obsidian's Bases syntax says "Links can be compared to files such as `file` or `this`. They will equate if the link resolves to the file", and in an embedded base `this` is the embedding note. `file.hasLink(this.file)` was the other candidate, but it matches a prompt that mentions the resource anywhere, not only through `resource:`. The table is checked by hand in Obsidian in task 5.3.

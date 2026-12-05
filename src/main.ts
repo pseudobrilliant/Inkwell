@@ -18,7 +18,7 @@ import { createPromptsBase, newPrompt, RandomPromptModal, registerPromptBlock } 
 import { createExercise, exerciseFromDrill, newExercise } from "./exercise";
 import { newProject, newScene, projectForFile, projectProgress } from "./projects";
 import { WritingTimer } from "./timer";
-import { createResourcesBase, exerciseFromResource } from "./resources";
+import { createResourcesBase, exerciseFromResource, promptFromResource } from "./resources";
 import { registerWritingBlocks } from "./blockhost";
 import { WordLog } from "./wordlogstore";
 
@@ -88,6 +88,7 @@ export default class InkwellPlugin extends Plugin {
     this.addCommand({ id: "new-drill", name: "New drill", callback: () => newDrill(this) });
     this.addCommand({ id: "exercise-from-drill", name: "Exercise from a drill", callback: () => exerciseFromDrill(this) });
     this.addCommand({ id: "exercise-from-resource", name: "Exercise from a resource", callback: () => exerciseFromResource(this) });
+    this.addCommand({ id: "prompt-from-resource", name: "Prompt from a resource", callback: () => promptFromResource(this) });
     this.addCommand({ id: "add-starter-drills", name: "Add starter drills", callback: () => addStarterDrills(this) });
     this.addCommand({
       id: "became-story",
@@ -146,6 +147,7 @@ export default class InkwellPlugin extends Plugin {
           ["Exercise from a drill", () => exerciseFromDrill(this)],
           ["Exercise from a resource", () => exerciseFromResource(this)],
           ["Prompt", () => newPrompt(this)],
+          ["Prompt from a resource", () => promptFromResource(this)],
           ["Drill", () => newDrill(this)],
           ["Character", () => newCodexNote(this, "character")],
           ["Location", () => newCodexNote(this, "location")],

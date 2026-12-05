@@ -4,7 +4,7 @@ import { askForm, pick } from "./modals";
 import { pickDrill, type Drill } from "./drills";
 import { listPrompts, markPromptUsed, Prompt, promptText, rankPrompts } from "./prompts";
 import { loadTemplate, render } from "./templates";
-import { cleanName, createNote, slugWords, uniquePath } from "./util";
+import { cleanName, createNote, fmOf, fmStr, slugWords, uniquePath } from "./util";
 
 type Choice = { label: string; prompt: Prompt | null; random?: boolean };
 
@@ -40,12 +40,14 @@ export async function createExercise(
   const path = uniquePath(app, settings.folders.writings, `${date} ${title}`);
   const tpl = await loadTemplate(app, settings, "exercise");
   const minutes = parseInt(v.minutes, 10) || 0;
+  // A prompt made from a resource passes its link on, so the exercise leads back to both.
+  const resourceLink = resource ? `[[${resource.basename}]]` : prompt ? fmStr(fmOf(app, prompt.file)?.resource) : "";
   const file: TFile = await createNote(app, path, render(tpl, { title, date, prompt_text: text }), {
     type: "exercise",
     created: date,
     prompt: prompt ? `[[${prompt.file.basename}]]` : "",
     ...(drill ? { drill: `[[${drill.file.basename}]]` } : {}),
-    ...(resource ? { resource: `[[${resource.basename}]]` } : {}),
+    ...(resourceLink ? { resource: resourceLink } : {}),
     minutes: minutes || null,
     became: "",
   });

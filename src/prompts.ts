@@ -50,22 +50,29 @@ export async function markPromptUsed(app: App, file: TFile): Promise<void> {
   });
 }
 
-export async function newPrompt(plugin: InkwellPlugin): Promise<void> {
-  const v = await askForm(plugin.app, "New prompt", [
-    { key: "text", label: "Prompt", required: true },
+/**
+ * Ask for a prompt and save it as a prompt note. With a resource, the form is titled after it and the note
+ * links back to it (`resource:`); `text` fills in the form. Returns the new note, or null if cancelled.
+ */
+export async function newPrompt(plugin: InkwellPlugin, opts: { text?: string; resource?: TFile } = {}): Promise<TFile | null> {
+  const { resource } = opts;
+  const v = await askForm(plugin.app, resource ? `Prompt from ${resource.basename}` : "New prompt", [
+    { key: "text", label: "Prompt", value: opts.text ?? "", required: true },
     { key: "tags", label: "Tags", placeholder: "comma-separated, optional" },
   ]);
-  if (!v) return;
+  if (!v) return null;
   const name = cleanName(slugWords(v.text, 10, 80)) || "Prompt";
   const path = uniquePath(plugin.app, plugin.settings.folders.prompts, name);
-  await createNote(plugin.app, path, v.text + "\n", {
+  const file = await createNote(plugin.app, path, v.text + "\n", {
     type: "prompt",
     tags: v.tags.split(",").map((t) => t.trim().replace(/^#/, "")).filter(Boolean),
     used: 0,
     last_used: "",
     created: moment().format("YYYY-MM-DD"),
+    ...(resource ? { resource: `[[${resource.basename}]]` } : {}),
   });
   new Notice("Prompt saved");
+  return file;
 }
 
 /** Shows a ranked prompt with "Start exercise" / "Another". */
@@ -143,6 +150,7 @@ views:
     order:
       - file.name
       - tags
+      - resource
       - used
       - last_used
     sort:

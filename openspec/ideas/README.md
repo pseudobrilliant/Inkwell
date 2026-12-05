@@ -14,7 +14,7 @@ Open questions and possible features that nobody is working on yet. They live he
 
 Kept short on purpose: only ideas that build on what we're working on now (writing blocks). Other ideas were dropped on 2026-11-26 and are in git history.
 
-None right now: the last one (`writing-block-types`) became the `block-types` change.
+None right now: the last one (`prompt-from-resource`) became the `prompt-from-resource` change. Its other option, captures remembering the note they came from (`from:` on every kind, kept through triage), can come back as an idea of its own.
 
 ### Gated
 
